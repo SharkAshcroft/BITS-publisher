@@ -74,6 +74,7 @@ button {
 
   display: flex;
   align-items: center;
+  justify-content: space-between;
 
   padding: 0 24px;
 
@@ -89,32 +90,18 @@ button {
 }
 
 .brand {
-  min-width: 270px;
-
   display: flex;
   align-items: center;
-
   gap: 12px;
+  flex-shrink: 0;
 }
 
-.brand-mark {
+.brand-mark-img {
   width: 40px;
   height: 40px;
 
-  display: flex;
-  align-items: center;
-  justify-content: center;
-
-  border-radius: 11px;
-
-  background: #9dd8f2;
-  color: #17445a;
-
-  font-size: 18px;
-  font-weight: 800;
-
-  box-shadow:
-    0 5px 12px rgba(83, 167, 204, 0.18);
+  object-fit: contain;
+  flex-shrink: 0;
 }
 
 .brand-name {
@@ -167,13 +154,11 @@ button {
 }
 
 .topbar-actions {
-  min-width: 270px;
-
   display: flex;
   justify-content: flex-end;
   align-items: center;
-
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .primary-button,
@@ -236,7 +221,7 @@ button {
 
 .workspace {
   width: 100%;
-  min-height: calc(100vh - 72px);
+  height: calc(100vh - 72px);
 
   flex: 1;
 
@@ -246,6 +231,8 @@ button {
     minmax(225px, 250px)
     minmax(0, 1fr)
     minmax(275px, 310px);
+
+  overflow: hidden;
 }
 
 /* =========================================================
@@ -254,6 +241,8 @@ button {
 
 .sidebar {
   min-width: 0;
+
+  height: 100%;
 
   background: #ffffff;
 
@@ -632,6 +621,8 @@ button {
 .canvas-area {
   min-width: 0;
 
+  height: 100%;
+
   display: flex;
   flex-direction: column;
 
@@ -995,6 +986,18 @@ blockquote {
   border-radius: 9px;
 
   background: #f3f9fc;
+
+  position: sticky;
+  top: -20px;
+  z-index: 10;
+  margin-left: -15px;
+  margin-right: -15px;
+  padding-left: 4px;
+  padding-right: 4px;
+  border-radius: 0;
+  border-left: 0;
+  border-right: 0;
+  border-top: 0;
 }
 
 .panel-tab {
@@ -1632,22 +1635,50 @@ blockquote {
   gap: 8px;
 }
 
-.slider-row {
+.slider-with-stepper {
   display: grid;
-  grid-template-columns: 42px 1fr 44px;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: #5b7483;
+  gap: 6px;
 }
 
-.slider-row input {
+.slider-with-stepper .inline-number-control {
+  width: 100%;
+}
+
+.slider-with-stepper input[type="range"] {
   width: 100%;
 }
 
 .slider-row strong {
   text-align: right;
   color: #315668;
+}
+
+/* Compact slider layout: stepper + range on same row */
+.prop-slider-row {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px;
+  align-items: center;
+}
+
+.prop-slider-row input[type="range"] {
+  width: 100%;
+}
+
+/* Inline range used inside slider-stack rows (margin/padding) */
+.slider-row .slider-inline {
+  grid-column: unset;
+  width: 100%;
+}
+
+/* Updated slider-row: label | stepper | range (no separate px label) */
+.slider-row {
+  display: grid;
+  grid-template-columns: 34px auto 1fr;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #5b7483;
 }
 
 /* =========================================================
@@ -1965,6 +1996,7 @@ blockquote {
       215px
       minmax(0, 1fr)
       275px;
+    height: calc(100vh - 72px);
   }
 
   .brand {
@@ -1985,6 +2017,7 @@ blockquote {
     grid-template-columns:
       205px
       minmax(0, 1fr);
+    height: calc(100vh - 72px);
   }
 
   .right-sidebar {
@@ -2061,3 +2094,128 @@ blockquote {
 
 
 }
+/* =========================================================
+   BACK TO DASHBOARD BUTTON
+========================================================= */
+
+.back-to-dashboard {
+  height: 32px;
+
+  display: inline-flex;
+  align-items: center;
+
+  gap: 6px;
+
+  padding: 0 12px;
+
+  border: 1px solid #dce8ee;
+  border-radius: 8px;
+
+  background: white;
+
+  color: #496273;
+
+  font-size: 12px;
+  font-weight: 650;
+
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.back-to-dashboard:hover {
+  background: #edf7fb;
+  border-color: #b5d9ea;
+  color: #2b576b;
+}
+
+/* =========================================================
+   SAVE STATUS
+========================================================= */
+
+.save-status {
+  font-size: 11px;
+  font-weight: 650;
+  padding: 4px 10px;
+  border-radius: 20px;
+}
+
+.save-status--saved {
+  color: #3aa76b;
+  background: #d4f3e5;
+}
+
+.save-status--saving {
+  color: #7a5014;
+  background: #fef3dc;
+}
+
+.save-status--unsaved {
+  color: #7a5014;
+  background: #fef3dc;
+}
+
+.save-status--error {
+  color: #8f3333;
+  background: #fff0f0;
+}
+
+.save-error-hint {
+  font-size: 11px;
+  color: #c9362e;
+}
+
+.canvas-status--saved::before  { background: #91d5ae; }
+.canvas-status--saving::before { background: #e0b84b; }
+.canvas-status--unsaved::before { background: #e0b84b; }
+.canvas-status--error::before  { background: #d9363e; }
+
+/* =========================================================
+   READER HEADER  (sticky bar inside preview)
+========================================================= */
+
+.reader-header {
+  width: 100%;
+  height: 80px;
+
+  flex-shrink: 0;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+
+  border-bottom: 1px solid #dceaf2;
+
+  box-shadow: 0 1px 6px rgba(52, 91, 111, 0.07);
+
+  position: sticky;
+  top: 0;
+  z-index: 50;
+}
+
+.reader-header-inner {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 14px;
+}
+
+.reader-header-logo-img {
+  height: 48px;
+  width: auto;
+  display: block;
+  flex-shrink: 0;
+}
+
+.reader-header-name {
+  font-size: 23px;
+  font-weight: 750;
+  color: #2a5166;
+  letter-spacing: 0.02em;
+}
+

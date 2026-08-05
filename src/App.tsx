@@ -1,5 +1,15 @@
 ﻿import { useEffect, useRef, useState, type CSSProperties } from "react";
 import "./App.css";
+import Dashboard from "./Dashboard";
+import ArticlePage from "./ArticlePage";
+import {
+  createArticle,
+  saveArticle,
+  getArticle,
+  getFirebaseErrorMessage,
+} from "./firebase";
+
+// ─── Types ────────────────────────────────────────────────────────────────────
 
 type ArticleElement = {
   id: number;
@@ -11,6 +21,7 @@ type ArticleElement = {
   textAlign: "left" | "center" | "right";
   lineHeight: number;
   imageUrl?: string;
+  imageHeight?: number;
   galleryImages?: string[];
   link?: string;
   columnContents?: [string, string];
@@ -28,10 +39,16 @@ type ArticleElement = {
   borderStyle?: string;
   borderRadius?: number;
   width?: string;
+  imageObjectFit?: "cover" | "contain" | "fill";
+  imageZoom?: number;
+  imagePositionX?: number;
+  imagePositionY?: number;
 };
 
 type PanelTab = "design" | "background" | "layout" | "article";
 type PreviewMode = "desktop" | "tablet" | "mobile";
+type AppView = "dashboard" | "editor" | "article";
+
 type EditorSnapshot = {
   elements: ArticleElement[];
   articleTitle: string;
@@ -43,7 +60,98 @@ type EditorSnapshot = {
   pageRadius: string;
 };
 
+type ArticleMeta = {
+  category: string;
+  author: string;
+  description: string;
+  status: "draft" | "published";
+};
+
+type NumericStepperProps = {
+  value: number | undefined;
+  min: number;
+  max: number;
+  step?: number;
+  onChange: (value: number) => void;
+};
+
+// ─── Numeric Stepper ──────────────────────────────────────────────────────────
+
+const NumericStepper = ({ value, min, max, step = 1, onChange }: NumericStepperProps) => {
+  const safeValue = value ?? 0;
+  const updateValue = (nextValue: number) => {
+    const parsedValue = Number.isNaN(nextValue) ? min : nextValue;
+    onChange(Math.min(max, Math.max(min, parsedValue)));
+  };
+  return (
+    <div className="inline-number-control">
+      <button type="button" onClick={() => updateValue(safeValue - step)}>−</button>
+      <input type="number" min={min} max={max} step={step} value={safeValue} onChange={(event) => updateValue(Number(event.target.value))} />
+      <button type="button" onClick={() => updateValue(safeValue + step)}>+</button>
+    </div>
+  );
+};
+
+// ─── Default elements ─────────────────────────────────────────────────────────
+
+const defaultElements = (): ArticleElement[] => [
+  {
+    id: 1,
+    type: "title",
+    fontFamily: "Inter",
+    fontSize: 28,
+    color: "#243447",
+    textAlign: "left",
+    lineHeight: 1.2,
+    content: "Untitled Article",
+    paddingTop: 0,
+    paddingBottom: 10,
+    paddingLeft: 0,
+    paddingRight: 0,
+    backgroundColor: "transparent",
+    borderWidth: 0,
+    borderColor: "transparent",
+    borderStyle: "solid",
+    borderRadius: 0,
+    width: "100%",
+  },
+  {
+    id: 2,
+    type: "text",
+    fontFamily: "Inter",
+    fontSize: 15,
+    color: "#243447",
+    textAlign: "left",
+    lineHeight: 1.6,
+    content: "Start writing your article here...",
+    paddingTop: 12,
+    paddingBottom: 12,
+    paddingLeft: 14,
+    paddingRight: 14,
+    backgroundColor: "transparent",
+    borderWidth: 0,
+    borderColor: "transparent",
+    borderStyle: "solid",
+    borderRadius: 0,
+    width: "100%",
+  },
+];
+
+// ─── App ──────────────────────────────────────────────────────────────────────
+
 function App() {
+  // ── Routing ────────────────────────────────────────
+  const [view, setView] = useState<AppView>("dashboard");
+  const [editingId, setEditingId] = useState<string | null>(null);
+
+  // Read ?article=<id> from URL on first load
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const id = params.get("article");
+    if (id) { setEditingId(id); setView("article"); }
+  }, []);
+
+  // ── Editor state ───────────────────────────────────
   const [activeTab, setActiveTab] = useState<PanelTab>("design");
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewMode, setPreviewMode] = useState<PreviewMode>("desktop");
@@ -54,51 +162,19 @@ function App() {
   const [pageShadow, setPageShadow] = useState(true);
   const [pageRadius, setPageRadius] = useState("3");
   const [articleTitle, setArticleTitle] = useState("Untitled Article");
-  const [elements, setElements] = useState<ArticleElement[]>([
-    {
-      id: 1,
-      type: "title",
-      fontFamily: "Inter",
-      fontSize: 28,
-      color: "#243447",
-      textAlign: "left",
-      lineHeight: 1.2,
-      content: "Untitled Article",
-      paddingTop: 0,
-      paddingBottom: 10,
-      paddingLeft: 0,
-      paddingRight: 0,
-      backgroundColor: "transparent",
-      borderWidth: 0,
-      borderColor: "transparent",
-      borderStyle: "solid",
-      borderRadius: 0,
-      width: "100%",
-    },
-    {
-      id: 2,
-      type: "text",
-      fontFamily: "Inter",
-      fontSize: 15,
-      color: "#243447",
-      textAlign: "left",
-      lineHeight: 1.6,
-      content: "Start writing your article here...",
-      paddingTop: 12,
-      paddingBottom: 12,
-      paddingLeft: 14,
-      paddingRight: 14,
-      backgroundColor: "transparent",
-      borderWidth: 0,
-      borderColor: "transparent",
-      borderStyle: "solid",
-      borderRadius: 0,
-      width: "100%",
-    },
-  ]);
+  const [elements, setElements] = useState<ArticleElement[]>(defaultElements());
   const [selectedElement, setSelectedElement] = useState<number | null>(1);
   const [draggedElement, setDraggedElement] = useState<number | null>(null);
   const [dragOverElement, setDragOverElement] = useState<number | null>(null);
+  const [articleMeta, setArticleMeta] = useState<ArticleMeta>({
+    category: "School Events",
+    author: "",
+    description: "",
+    status: "draft",
+  });
+  const [saveStatus, setSaveStatus] = useState<"saved" | "saving" | "unsaved" | "error">("saved");
+  const [saveError, setSaveError] = useState<string | null>(null);
+
   const dragFromHandle = useRef(false);
   const historyRef = useRef<EditorSnapshot[]>([]);
   const historyIndexRef = useRef(-1);
@@ -106,15 +182,88 @@ function App() {
 
   const selectedArticleElement = elements.find((element) => element.id === selectedElement) ?? null;
 
+  // ── Reset editor ───────────────────────────────────
+  const resetEditor = () => {
+    setElements(defaultElements());
+    setArticleTitle("Untitled Article");
+    setBackground("#edf7fb");
+    setPageBackground("#ffffff");
+    setPageBackgroundImage("");
+    setPageWidth("850");
+    setPageShadow(true);
+    setPageRadius("3");
+    setArticleMeta({ category: "School Events", author: "", description: "", status: "draft" });
+    setSelectedElement(1);
+    historyRef.current = [];
+    historyIndexRef.current = -1;
+    setSaveStatus("saved");
+    setSaveError(null);
+  };
+
+  // ── Load article from Firebase ─────────────────────
+  const loadArticle = async (id: string) => {
+    try {
+      const data = await getArticle(id);
+      if (!data) return;
+      let snap = data.editorState as EditorSnapshot;
+      if (snap) {
+        // Rehydrate images stripped before Firestore save
+        snap = loadImagesLocally(id, snap);
+        setElements(snap.elements ?? defaultElements());
+        setArticleTitle(snap.articleTitle ?? "Untitled Article");
+        setBackground(snap.background ?? "#edf7fb");
+        setPageBackground(snap.pageBackground ?? "#ffffff");
+        setPageBackgroundImage(snap.pageBackgroundImage ?? "");
+        setPageWidth(snap.pageWidth ?? "850");
+        setPageShadow(snap.pageShadow ?? true);
+        setPageRadius(snap.pageRadius ?? "3");
+      }
+      setArticleMeta({
+        category: data.category ?? "School Events",
+        author: data.author ?? "",
+        description: data.description ?? "",
+        status: data.status ?? "draft",
+      });
+      historyRef.current = [];
+      historyIndexRef.current = -1;
+      setSaveStatus("saved");
+    } catch {
+      setSaveError("Failed to load article.");
+    }
+  };
+
+  // ── Navigation ─────────────────────────────────────
+  const goToDashboard = () => {
+    setView("dashboard");
+    setEditingId(null);
+    resetEditor();
+    window.history.pushState({}, "", window.location.pathname);
+  };
+
+  const openArticlePage = (id: string) => {
+    setEditingId(id);
+    setView("article");
+    window.history.pushState({}, "", `?article=${id}`);
+  };
+
+  const openNewArticle = () => {
+    resetEditor();
+    setEditingId(null);
+    setView("editor");
+    setSaveStatus("unsaved");
+  };
+
+  const openExistingArticle = async (id: string) => {
+    resetEditor();
+    setEditingId(id);
+    setView("editor");
+    await loadArticle(id);
+  };
+
+  // ── History ────────────────────────────────────────
   const captureSnapshot = (): EditorSnapshot => ({
-    elements,
-    articleTitle,
-    background,
-    pageBackground,
-    pageBackgroundImage,
-    pageWidth,
-    pageShadow,
-    pageRadius,
+    elements, articleTitle, background, pageBackground,
+    pageBackgroundImage, pageWidth, pageShadow, pageRadius,
   });
 
   const applySnapshot = (snapshot: EditorSnapshot) => {
@@ -128,53 +277,142 @@ function App() {
     setPageRadius(snapshot.pageRadius);
   };
 
+  const saveDraftLocally = (payload: EditorSnapshot | null, id?: string | null) => {
+    try {
+      const key = id ? `bits-publisher-draft-${id}` : "bits-publisher-draft";
+      const serialized = JSON.stringify({
+        savedAt: new Date().toISOString(),
+        payload,
+      });
+      localStorage.setItem(key, serialized);
+    } catch {
+      // Ignore local persistence failures.
+    }
+  };
+
+  // ── Image helpers (keep base64 out of Firestore) ──
+  const isBase64 = (s?: string) => typeof s === "string" && s.startsWith("data:");
+
+  const saveImagesLocally = (id: string, snap: EditorSnapshot) => {
+    try {
+      const images: Record<string, string | string[]> = {};
+      if (isBase64(snap.pageBackgroundImage)) images["pageBg"] = snap.pageBackgroundImage;
+      snap.elements.forEach((el) => {
+        if (isBase64(el.imageUrl)) images[`img_${el.id}`] = el.imageUrl!;
+        if (el.galleryImages?.some(isBase64)) images[`gallery_${el.id}`] = el.galleryImages!;
+      });
+      localStorage.setItem(`bits-images-${id}`, JSON.stringify(images));
+    } catch { /* ignore quota errors */ }
+  };
+
+  const loadImagesLocally = (id: string, snap: EditorSnapshot): EditorSnapshot => {
+    try {
+      const raw = localStorage.getItem(`bits-images-${id}`);
+      if (!raw) return snap;
+      const images = JSON.parse(raw) as Record<string, string | string[]>;
+      return {
+        ...snap,
+        pageBackgroundImage: (images["pageBg"] as string) ?? snap.pageBackgroundImage,
+        elements: snap.elements.map((el) => ({
+          ...el,
+          imageUrl: (images[`img_${el.id}`] as string) ?? el.imageUrl,
+          galleryImages: (images[`gallery_${el.id}`] as string[]) ?? el.galleryImages,
+        })),
+      };
+    } catch { return snap; }
+  };
+
+  const stripImagesFromSnapshot = (snap: EditorSnapshot): EditorSnapshot => ({
+    ...snap,
+    pageBackgroundImage: isBase64(snap.pageBackgroundImage) ? "" : snap.pageBackgroundImage,
+    elements: snap.elements.map((el) => ({
+      ...el,
+      imageUrl: isBase64(el.imageUrl) ? "" : el.imageUrl,
+      galleryImages: el.galleryImages?.map((g) => isBase64(g) ? "" : g),
+    })),
+  });
+
   const recordHistory = () => {
     const snapshot = captureSnapshot();
     const nextHistory = historyRef.current.slice(0, historyIndexRef.current + 1);
     nextHistory.push(snapshot);
     historyRef.current = nextHistory;
     historyIndexRef.current = nextHistory.length - 1;
+    setSaveStatus("unsaved");
   };
 
   const undo = () => {
     if (historyIndexRef.current > 0) {
       historyIndexRef.current -= 1;
-      const snapshot = historyRef.current[historyIndexRef.current];
-      applySnapshot(snapshot);
+      applySnapshot(historyRef.current[historyIndexRef.current]);
     }
   };
 
   const redo = () => {
     if (historyIndexRef.current < historyRef.current.length - 1) {
       historyIndexRef.current += 1;
-      const snapshot = historyRef.current[historyIndexRef.current];
-      applySnapshot(snapshot);
+      applySnapshot(historyRef.current[historyIndexRef.current]);
     }
   };
 
+  // ── Save ───────────────────────────────────────────
+  const handleSave = async (publish = false) => {
+    setSaveStatus("saving");
+    setSaveError(null);
+    const editorState = captureSnapshot();
+    // Strip base64 blobs before sending to Firestore — they exceed the 1 MB limit
+    const firestoreEditorState = stripImagesFromSnapshot(editorState);
+    const payload = {
+      title: articleTitle,
+      ...articleMeta,
+      status: publish ? ("published" as const) : articleMeta.status,
+      editorState: firestoreEditorState,
+    };
+
+    try {
+      let savedId = editingId;
+      if (editingId) {
+        await saveArticle(editingId, payload);
+      } else {
+        const newId = await createArticle(payload);
+        setEditingId(newId);
+        savedId = newId;
+      }
+      if (publish) {
+        setArticleMeta((m) => ({ ...m, status: "published" }));
+      }
+      saveDraftLocally(editorState, savedId);
+      if (savedId) saveImagesLocally(savedId, editorState);
+      setSaveStatus("saved");
+      // Navigate to the live article page immediately after publishing
+      if (publish && savedId) {
+        openArticlePage(savedId);
+        return;
+      }
+    } catch (error) {
+      console.error("Firebase save failed", error);
+      saveDraftLocally(editorState, editingId);
+      setSaveStatus("error");
+      setSaveError(`${getFirebaseErrorMessage(error, "Firebase save failed.")} Your draft was stored locally instead.`);
+    }
+  };
+
+  // ── Elements ───────────────────────────────────────
   const addElement = (type: ArticleElement["type"]) => {
     recordHistory();
     const newElement: ArticleElement = {
       id: Date.now(),
       type,
       content:
-        type === "title"
-          ? articleTitle
-          : type === "heading"
-            ? "New Heading"
-            : type === "text"
-              ? "Start writing your article here..."
-              : type === "quote"
-                ? "Add an important quote here..."
-                : type === "button"
-                  ? "Learn More"
-                  : type === "image"
-                    ? "Image Placeholder"
-                    : type === "gallery"
-                      ? "Gallery Placeholder"
-                      : type === "columns"
-                        ? "Column content"
-                        : "",
+        type === "title" ? articleTitle
+          : type === "heading" ? "New Heading"
+          : type === "text" ? "Start writing your article here..."
+          : type === "quote" ? "Add an important quote here..."
+          : type === "button" ? "Learn More"
+          : type === "image" ? "Image Placeholder"
+          : type === "gallery" ? "Gallery Placeholder"
+          : type === "columns" ? "Column content"
+          : "",
       fontFamily: "Inter",
       fontSize: type === "title" ? 28 : type === "heading" ? 24 : type === "quote" ? 20 : 15,
       color: type === "button" ? "#ffffff" : "#243447",
@@ -193,29 +431,31 @@ function App() {
       link: type === "button" ? "#" : undefined,
       columnContents: type === "columns" ? ["Column one", "Column two"] : undefined,
     };
-
     setElements((current) => [...current, newElement]);
     setSelectedElement(newElement.id);
   };
 
   const updateTitleContent = (value: string) => {
     setArticleTitle(value);
-    setElements((current) => current.map((element) => (element.type === "title" ? { ...element, content: value } : element)));
+    setElements((current) => current.map((element) =>
+      element.type === "title" ? { ...element, content: value } : element
+    ));
   };
 
   const updateElementContent = (id: number, value: string) => {
     recordHistory();
     setElements((current) => {
-      const next = current.map((element) => (element.id === id ? { ...element, content: value } : element));
+      const next = current.map((element) =>
+        element.id === id ? { ...element, content: value } : element
+      );
       const targetElement = next.find((element) => element.id === id);
-      if (targetElement?.type === "title") {
-        updateTitleContent(value);
-      }
+      if (targetElement?.type === "title") updateTitleContent(value);
       return next;
     });
   };
 
-  const isRichTextElement = (type: ArticleElement["type"]) => ["title", "heading", "text", "quote"].includes(type);
+  const isRichTextElement = (type: ArticleElement["type"]) =>
+    ["title", "heading", "text", "quote"].includes(type);
 
   const applyTextFormat = (command: string) => {
     if (!selectedArticleElement || !isRichTextElement(selectedArticleElement.type)) return;
@@ -229,15 +469,15 @@ function App() {
   const updateElementStyle = (property: keyof ArticleElement, value: ArticleElement[keyof ArticleElement]) => {
     if (selectedElement === null) return;
     recordHistory();
-    setElements((current) => current.map((element) => (element.id === selectedElement ? { ...element, [property]: value } : element)));
+    setElements((current) =>
+      current.map((element) => element.id === selectedElement ? { ...element, [property]: value } : element)
+    );
   };
 
   const deleteElement = (id: number) => {
     recordHistory();
     setElements((current) => current.filter((element) => element.id !== id));
-    if (selectedElement === id) {
-      setSelectedElement(null);
-    }
+    if (selectedElement === id) setSelectedElement(null);
   };
 
   const reorderElements = (draggedId: number, targetId: number) => {
@@ -263,14 +503,11 @@ function App() {
   };
 
   const handleDragEnter = (id: number) => {
-    if (draggedElement !== null && draggedElement !== id) {
-      setDragOverElement(id);
-    }
+    if (draggedElement !== null && draggedElement !== id) setDragOverElement(id);
   };
 
   useEffect(() => {
     if (draggedElement === null) return;
-
     const handleMouseUp = () => {
       if (draggedElement !== null && dragOverElement !== null && draggedElement !== dragOverElement) {
         reorderElements(draggedElement, dragOverElement);
@@ -278,7 +515,6 @@ function App() {
       setDraggedElement(null);
       setDragOverElement(null);
     };
-
     window.addEventListener("mouseup", handleMouseUp);
     return () => window.removeEventListener("mouseup", handleMouseUp);
   }, [draggedElement, dragOverElement]);
@@ -287,35 +523,51 @@ function App() {
     const handleKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
         event.preventDefault();
-        if (event.shiftKey) {
-          redo();
-        } else {
-          undo();
-        }
+        if (event.shiftKey) redo(); else undo();
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        if (view === "editor") handleSave();
       }
     };
-
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
+  }, [view, elements, articleTitle, background, pageBackground, pageBackgroundImage, pageWidth, pageShadow, pageRadius, articleMeta, editingId]);
 
-  const readFileAsDataUrl = (file: File) => new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = () => reject(new Error("Unable to read file"));
-    reader.readAsDataURL(file);
-  });
+  // ── File upload helpers ────────────────────────────
+  /** Convert any image file to a WebP data-URL via an offscreen <canvas>.
+   *  WebP is ~30-60 % smaller than JPEG/PNG at equal quality, which keeps
+   *  localStorage well under its 5 MB quota.  Quality 0.85 is a good default. */
+  const convertToWebP = (file: File, quality = 0.85): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement("canvas");
+        canvas.width  = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) { reject(new Error("No 2d context")); return; }
+        ctx.drawImage(img, 0, 0);
+        URL.revokeObjectURL(url);
+        resolve(canvas.toDataURL("image/webp", quality));
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Image load failed")); };
+      img.src = url;
+    });
 
   const uploadImage = async (file: File) => {
-    const dataUrl = await readFileAsDataUrl(file);
+    const dataUrl = await convertToWebP(file);
     if (selectedElement) {
       recordHistory();
-      setElements((current) => current.map((element) => (element.id === selectedElement ? { ...element, imageUrl: dataUrl } : element)));
+      setElements((current) => current.map((element) =>
+        element.id === selectedElement ? { ...element, imageUrl: dataUrl } : element
+      ));
     }
   };
 
   const uploadPageBackgroundImage = async (file: File) => {
-    const dataUrl = await readFileAsDataUrl(file);
+    const dataUrl = await convertToWebP(file);
     recordHistory();
     setPageBackgroundImage(dataUrl);
   };
@@ -327,14 +579,18 @@ function App() {
 
   const addGalleryImage = async (file: File) => {
     if (!selectedArticleElement || selectedArticleElement.type !== "gallery") return;
-    const dataUrl = await readFileAsDataUrl(file);
+    const dataUrl = await convertToWebP(file);
     recordHistory();
-    setElements((current) => current.map((element) => (element.id === selectedArticleElement.id ? { ...element, galleryImages: [...(element.galleryImages ?? []), dataUrl] } : element)));
+    setElements((current) => current.map((element) =>
+      element.id === selectedArticleElement.id
+        ? { ...element, galleryImages: [...(element.galleryImages ?? []), dataUrl] }
+        : element
+    ));
   };
 
   const updateGalleryImage = async (index: number, file: File) => {
     if (!selectedArticleElement || selectedArticleElement.type !== "gallery") return;
-    const dataUrl = await readFileAsDataUrl(file);
+    const dataUrl = await convertToWebP(file);
     recordHistory();
     setElements((current) => current.map((element) => {
       if (element.id !== selectedArticleElement.id) return element;
@@ -366,6 +622,7 @@ function App() {
     }));
   };
 
+  // ── Rendering ──────────────────────────────────────
   const getElementBaseStyle = (element: ArticleElement): CSSProperties => ({
     fontFamily: element.fontFamily,
     fontSize: `${element.fontSize}px`,
@@ -402,24 +659,30 @@ function App() {
     };
 
     if (element.type === "title") {
-      return isPreview ? <h1 style={baseStyle} dangerouslySetInnerHTML={{ __html: element.content }} /> : <div id={`rich-text-${element.id}`} contentEditable suppressContentEditableWarning className="article-title-input" style={{ ...baseStyle, minHeight: "1.4em", cursor: "text" }} onInput={handleEditableInput} onBlur={handleEditableBlur} dangerouslySetInnerHTML={{ __html: element.content }} />;
+      return isPreview
+        ? <h1 style={baseStyle} dangerouslySetInnerHTML={{ __html: element.content }} />
+        : <div id={`rich-text-${element.id}`} contentEditable suppressContentEditableWarning className="article-title-input" style={{ ...baseStyle, minHeight: "1.4em", cursor: "text" }} onInput={handleEditableInput} onBlur={handleEditableBlur} dangerouslySetInnerHTML={{ __html: element.content }} />;
     }
 
     if (element.type === "heading") {
-      return isPreview ? <h2 style={baseStyle} dangerouslySetInnerHTML={{ __html: element.content }} /> : <div id={`rich-text-${element.id}`} contentEditable suppressContentEditableWarning className="article-title-input" style={{ ...baseStyle, minHeight: "1.4em", cursor: "text" }} onInput={handleEditableInput} onBlur={handleEditableBlur} dangerouslySetInnerHTML={{ __html: element.content }} />;
+      return isPreview
+        ? <h2 style={baseStyle} dangerouslySetInnerHTML={{ __html: element.content }} />
+        : <div id={`rich-text-${element.id}`} contentEditable suppressContentEditableWarning className="article-title-input" style={{ ...baseStyle, minHeight: "1.4em", cursor: "text" }} onInput={handleEditableInput} onBlur={handleEditableBlur} dangerouslySetInnerHTML={{ __html: element.content }} />;
     }
 
     if (element.type === "text") {
-      return isPreview ? <p style={baseStyle} dangerouslySetInnerHTML={{ __html: element.content }} /> : <div id={`rich-text-${element.id}`} contentEditable suppressContentEditableWarning className="article-body-input" style={{ ...baseStyle, minHeight: "1.4em", cursor: "text" }} onInput={handleEditableInput} onBlur={handleEditableBlur} dangerouslySetInnerHTML={{ __html: element.content }} />;
+      return isPreview
+        ? <p style={baseStyle} dangerouslySetInnerHTML={{ __html: element.content }} />
+        : <div id={`rich-text-${element.id}`} contentEditable suppressContentEditableWarning className="article-body-input" style={{ ...baseStyle, minHeight: "1.4em", cursor: "text" }} onInput={handleEditableInput} onBlur={handleEditableBlur} dangerouslySetInnerHTML={{ __html: element.content }} />;
     }
 
     if (element.type === "quote") {
-      return isPreview ? <blockquote style={baseStyle} dangerouslySetInnerHTML={{ __html: element.content }} /> : <div id={`rich-text-${element.id}`} contentEditable suppressContentEditableWarning style={{ ...baseStyle, minHeight: "1.4em", cursor: "text" }} onInput={handleEditableInput} onBlur={handleEditableBlur} dangerouslySetInnerHTML={{ __html: element.content }} />;
+      return isPreview
+        ? <blockquote style={baseStyle} dangerouslySetInnerHTML={{ __html: element.content }} />
+        : <div id={`rich-text-${element.id}`} contentEditable suppressContentEditableWarning style={{ ...baseStyle, minHeight: "1.4em", cursor: "text" }} onInput={handleEditableInput} onBlur={handleEditableBlur} dangerouslySetInnerHTML={{ __html: element.content }} />;
     }
 
-    if (element.type === "divider") {
-      return <hr />;
-    }
+    if (element.type === "divider") return <hr />;
 
     if (element.type === "button") {
       return (
@@ -431,7 +694,40 @@ function App() {
 
     if (element.type === "image") {
       if (element.imageUrl) {
-        return <img src={element.imageUrl} alt={element.content} style={{ ...baseStyle, maxWidth: "100%", objectFit: "cover", minHeight: 280 }} />;
+        const imgFit = element.imageObjectFit ?? "cover";
+        const zoom = element.imageZoom ?? 100;
+        const posX = element.imagePositionX ?? 50;
+        const posY = element.imagePositionY ?? 50;
+        const imgHeight = element.imageHeight ? `${element.imageHeight}px` : "280px";
+        if (imgFit === "cover" || imgFit === "fill") {
+          return (
+            <div style={{ ...baseStyle, height: imgHeight, overflow: "hidden", position: "relative" }}>
+              <img
+                src={element.imageUrl}
+                alt={element.content}
+                style={{
+                  position: "absolute",
+                  width: `${zoom}%`,
+                  height: `${zoom}%`,
+                  left: `${posX}%`,
+                  top: `${posY}%`,
+                  transform: "translate(-50%, -50%)",
+                  objectFit: imgFit,
+                  maxWidth: "none",
+                }}
+              />
+            </div>
+          );
+        }
+        return (
+          <div style={{ ...baseStyle, height: imgHeight, overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <img
+              src={element.imageUrl}
+              alt={element.content}
+              style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "contain", transform: `scale(${zoom / 100})` }}
+            />
+          </div>
+        );
       }
       return (
         <div className="hero-placeholder" style={baseStyle}>
@@ -447,7 +743,10 @@ function App() {
         <div className="event-details" style={{ margin: "20px 0" }}>
           {images.map((image, index) => (
             <div key={`${element.id}-${index}`} className="event-detail" style={{ padding: 0, overflow: "hidden" }}>
-              {image ? <img src={image} alt={`Gallery ${index + 1}`} style={{ width: "100%", height: 140, objectFit: "cover" }} /> : <div style={{ minHeight: 140, display: "flex", alignItems: "center", justifyContent: "center", color: "#7c98a8" }}>Image {index + 1}</div>}
+              {image
+                ? <img src={image} alt={`Gallery ${index + 1}`} style={{ width: "100%", height: 140, objectFit: "cover" }} />
+                : <div style={{ minHeight: 140, display: "flex", alignItems: "center", justifyContent: "center", color: "#7c98a8" }}>Image {index + 1}</div>
+              }
             </div>
           ))}
         </div>
@@ -524,33 +823,63 @@ function App() {
     );
   };
 
+  // ─── Save status label ────────────────────────────
+  const saveLabel =
+    saveStatus === "saving" ? "Saving…"
+    : saveStatus === "saved" ? "Saved"
+    : saveStatus === "error" ? "Save failed"
+    : "Unsaved changes";
+
+  // ─── Article view (live published page) ──────────
+  if (view === "article" && editingId) {
+    return <ArticlePage articleId={editingId} onBack={goToDashboard} />;
+  }
+
+  // ─── Dashboard view ───────────────────────────────
+  if (view === "dashboard") {
+    return (
+      <Dashboard
+        onCreateNew={openNewArticle}
+        onEdit={openExistingArticle}
+        onView={openArticlePage}
+      />
+    );
+  }
+
+  // ─── Editor view ──────────────────────────────────
   return (
     <div className="app" style={{ background }}>
       <header className="topbar">
         <div className="brand">
-          <div className="brand-mark">B</div>
+          <button className="back-to-dashboard" onClick={goToDashboard} title="Back to dashboard">
+            ← Dashboard
+          </button>
+          <img src="/BITS_BLUE_LOGO.png" alt="BITS Logo" className="brand-mark-img" />
           <div>School Publication Studio</div>
         </div>
 
         <div className="topbar-actions">
+          <span className={`save-status save-status--${saveStatus}`}>{saveLabel}</span>
+          {saveError && <span className="save-error-hint">{saveError}</span>}
           <button className="secondary-button" onClick={() => setPreviewOpen(true)}>Preview</button>
-          <button className="secondary-button">Save</button>
-          <button className="primary-button">Publish</button>
+          <button className="secondary-button" onClick={() => handleSave(false)}>Save</button>
+          <button className="primary-button" onClick={() => handleSave(true)}>Publish</button>
         </div>
       </header>
 
       <main className="workspace">
+        {/* Left sidebar */}
         <aside className="sidebar left-sidebar">
           <div className="sidebar-section">
             <div className="section-title">Elements</div>
-            <button className="element-button" onClick={() => addElement("heading")}> <span className="element-icon">T</span><span>Heading</span></button>
-            <button className="element-button" onClick={() => addElement("text")}> <span className="element-icon">¶</span><span>Text</span></button>
-            <button className="element-button" onClick={() => addElement("image")}> <span className="element-icon">▣</span><span>Image</span></button>
-            <button className="element-button" onClick={() => addElement("gallery")}> <span className="element-icon">▦</span><span>Gallery</span></button>
-            <button className="element-button" onClick={() => addElement("quote")}> <span className="element-icon">❝</span><span>Quote</span></button>
-            <button className="element-button" onClick={() => addElement("divider")}> <span className="element-icon">—</span><span>Divider</span></button>
-            <button className="element-button" onClick={() => addElement("button")}> <span className="element-icon">□</span><span>Button</span></button>
-            <button className="element-button" onClick={() => addElement("columns")}> <span className="element-icon">▥</span><span>Columns</span></button>
+            <button className="element-button" onClick={() => addElement("heading")}><span className="element-icon">T</span><span>Heading</span></button>
+            <button className="element-button" onClick={() => addElement("text")}><span className="element-icon">¶</span><span>Text</span></button>
+            <button className="element-button" onClick={() => addElement("image")}><span className="element-icon">▣</span><span>Image</span></button>
+            <button className="element-button" onClick={() => addElement("gallery")}><span className="element-icon">▦</span><span>Gallery</span></button>
+            <button className="element-button" onClick={() => addElement("quote")}><span className="element-icon">❝</span><span>Quote</span></button>
+            <button className="element-button" onClick={() => addElement("divider")}><span className="element-icon">—</span><span>Divider</span></button>
+            <button className="element-button" onClick={() => addElement("button")}><span className="element-icon">□</span><span>Button</span></button>
+            <button className="element-button" onClick={() => addElement("columns")}><span className="element-icon">▥</span><span>Columns</span></button>
           </div>
 
           <div className="sidebar-section">
@@ -573,6 +902,7 @@ function App() {
           </div>
         </aside>
 
+        {/* Canvas */}
         <section className="canvas-area">
           <div className="canvas-toolbar">
             <div className="canvas-toolbar-left">
@@ -584,7 +914,7 @@ function App() {
             </div>
             <div className="canvas-toolbar-right">
               <button className="toolbar-button" onClick={() => setPreviewOpen(true)}>Preview</button>
-              <span className="canvas-status">Saved locally</span>
+              <span className={`canvas-status canvas-status--${saveStatus}`}>{saveLabel}</span>
             </div>
           </div>
 
@@ -595,6 +925,7 @@ function App() {
           </div>
         </section>
 
+        {/* Right panel */}
         <aside className="sidebar right-sidebar">
           <div className="panel-tabs">
             <button className={activeTab === "design" ? "panel-tab active" : "panel-tab"} onClick={() => setActiveTab("design")}>Design</button>
@@ -605,163 +936,232 @@ function App() {
 
           {activeTab === "design" && (
             <div className="panel-content">
-              <div className="panel-heading">
-                <h3>Design</h3>
-                <p>Customize the selected element.</p>
-              </div>
-
+              <div className="panel-heading"><h3>Design</h3><p>Customize the selected element.</p></div>
               {!selectedArticleElement ? (
                 <div className="layout-card"><div><strong>No element selected</strong><small>Click an element in your article to edit it.</small></div></div>
               ) : (
                 <>
-                  <div className="layout-card">
+                  <div className="layout-card" style={{ marginBottom: 18 }}>
                     <div className="layout-card-icon">{selectedArticleElement.type === "heading" ? "T" : selectedArticleElement.type === "text" ? "¶" : selectedArticleElement.type === "quote" ? "❝" : selectedArticleElement.type === "image" ? "▣" : selectedArticleElement.type === "gallery" ? "▦" : selectedArticleElement.type === "button" ? "□" : selectedArticleElement.type === "divider" ? "—" : "▥"}</div>
                     <div><strong>{selectedArticleElement.type.charAt(0).toUpperCase() + selectedArticleElement.type.slice(1)}</strong><small>Selected element</small></div>
                   </div>
 
-                  {isRichTextElement(selectedArticleElement.type) && (
-                    <div className="property">
-                      <label>Text formatting</label>
-                      <div className="rich-text-toolbar">
-                        <button type="button" className="rich-text-button" onMouseDown={(event) => event.preventDefault()} onClick={() => applyTextFormat("bold")}>B</button>
-                        <button type="button" className="rich-text-button" onMouseDown={(event) => event.preventDefault()} onClick={() => applyTextFormat("italic")}>I</button>
-                        <button type="button" className="rich-text-button" onMouseDown={(event) => event.preventDefault()} onClick={() => applyTextFormat("underline")}>U</button>
-                        <button type="button" className="rich-text-button" onMouseDown={(event) => event.preventDefault()} onClick={() => applyTextFormat("strikeThrough")}>S</button>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="property">
-                    <label>Font</label>
-                    <select value={selectedArticleElement.fontFamily} onChange={(event) => updateElementStyle("fontFamily", event.target.value)}>
-                      <option>Inter</option>
-                      <option>Arial</option>
-                      <option>Georgia</option>
-                      <option>Times New Roman</option>
-                      <option>Verdana</option>
-                    </select>
-                  </div>
-
-                  <div className="property">
-                    <label>Font size</label>
-                    <div className="inline-number-control">
-                      <button type="button" onClick={() => updateElementStyle("fontSize", Math.max(8, (selectedArticleElement.fontSize ?? 15) - 1))}>−</button>
-                      <input type="number" min="8" max="96" value={selectedArticleElement.fontSize} onChange={(event) => updateElementStyle("fontSize", Number(event.target.value))} />
-                      <button type="button" onClick={() => updateElementStyle("fontSize", Math.min(96, (selectedArticleElement.fontSize ?? 15) + 1))}>+</button>
-                    </div>
-                    <input type="range" min="8" max="96" value={selectedArticleElement.fontSize} onChange={(event) => updateElementStyle("fontSize", Number(event.target.value))} />
-                  </div>
-
-                  <div className="property">
-                    <label>Text color</label>
-                    <div className="color-picker-row">
-                      <input type="color" value={selectedArticleElement.color} onChange={(event) => updateElementStyle("color", event.target.value)} />
-                      <input type="text" value={selectedArticleElement.color} onChange={(event) => updateElementStyle("color", event.target.value)} />
-                    </div>
-                  </div>
-
-                  <div className="property">
-                    <label>Alignment</label>
-                    <div className="alignment-buttons">
-                      <button className={selectedArticleElement.textAlign === "left" ? "active" : ""} onClick={() => updateElementStyle("textAlign", "left")}>←</button>
-                      <button className={selectedArticleElement.textAlign === "center" ? "active" : ""} onClick={() => updateElementStyle("textAlign", "center")}>↔</button>
-                      <button className={selectedArticleElement.textAlign === "right" ? "active" : ""} onClick={() => updateElementStyle("textAlign", "right")}>→</button>
-                    </div>
-                  </div>
-
-                  <div className="property">
-                    <label>Line spacing</label>
-                    <input type="range" min="1" max="3" step="0.1" value={selectedArticleElement.lineHeight} onChange={(event) => updateElementStyle("lineHeight", Number(event.target.value))} />
-                  </div>
-
-                  <div className="property">
-                    <label>Margin</label>
-                    <div className="slider-stack">
-                      <div className="slider-row"><span>Top</span><input type="range" min="0" max="80" value={selectedArticleElement.marginTop ?? 0} onChange={(event) => updateElementStyle("marginTop", Number(event.target.value))} /><strong>{selectedArticleElement.marginTop ?? 0}px</strong></div>
-                      <div className="slider-row"><span>Bottom</span><input type="range" min="0" max="80" value={selectedArticleElement.marginBottom ?? 0} onChange={(event) => updateElementStyle("marginBottom", Number(event.target.value))} /><strong>{selectedArticleElement.marginBottom ?? 0}px</strong></div>
-                      <div className="slider-row"><span>Left</span><input type="range" min="0" max="80" value={selectedArticleElement.marginLeft ?? 0} onChange={(event) => updateElementStyle("marginLeft", Number(event.target.value))} /><strong>{selectedArticleElement.marginLeft ?? 0}px</strong></div>
-                      <div className="slider-row"><span>Right</span><input type="range" min="0" max="80" value={selectedArticleElement.marginRight ?? 0} onChange={(event) => updateElementStyle("marginRight", Number(event.target.value))} /><strong>{selectedArticleElement.marginRight ?? 0}px</strong></div>
-                    </div>
-                  </div>
-
-                  <div className="property">
-                    <label>Padding</label>
-                    <div className="slider-stack">
-                      <div className="slider-row"><span>Top</span><input type="range" min="0" max="80" value={selectedArticleElement.paddingTop ?? 0} onChange={(event) => updateElementStyle("paddingTop", Number(event.target.value))} /><strong>{selectedArticleElement.paddingTop ?? 0}px</strong></div>
-                      <div className="slider-row"><span>Bottom</span><input type="range" min="0" max="80" value={selectedArticleElement.paddingBottom ?? 0} onChange={(event) => updateElementStyle("paddingBottom", Number(event.target.value))} /><strong>{selectedArticleElement.paddingBottom ?? 0}px</strong></div>
-                      <div className="slider-row"><span>Left</span><input type="range" min="0" max="80" value={selectedArticleElement.paddingLeft ?? 0} onChange={(event) => updateElementStyle("paddingLeft", Number(event.target.value))} /><strong>{selectedArticleElement.paddingLeft ?? 0}px</strong></div>
-                      <div className="slider-row"><span>Right</span><input type="range" min="0" max="80" value={selectedArticleElement.paddingRight ?? 0} onChange={(event) => updateElementStyle("paddingRight", Number(event.target.value))} /><strong>{selectedArticleElement.paddingRight ?? 0}px</strong></div>
-                    </div>
-                  </div>
-
-                  <div className="property">
-                    <label>Background</label>
-                    <div className="color-picker-row">
-                      <input type="color" value={selectedArticleElement.backgroundColor ?? "#ffffff"} onChange={(event) => updateElementStyle("backgroundColor", event.target.value)} />
-                      <input type="text" value={selectedArticleElement.backgroundColor ?? "#ffffff"} onChange={(event) => updateElementStyle("backgroundColor", event.target.value)} />
-                    </div>
-                  </div>
-
-                  <div className="property">
-                    <label>Border</label>
-                    <div className="property-row">
-                      <input type="number" value={selectedArticleElement.borderWidth ?? 0} onChange={(event) => updateElementStyle("borderWidth", Number(event.target.value))} />
-                      <input type="text" value={selectedArticleElement.borderColor ?? "#dce8ee"} onChange={(event) => updateElementStyle("borderColor", event.target.value)} />
-                    </div>
-                    <input type="range" min="0" max="25" value={selectedArticleElement.borderRadius ?? 0} onChange={(event) => updateElementStyle("borderRadius", Number(event.target.value))} />
-                  </div>
-
-                  <div className="property">
-                    <label>Width</label>
-                    <input type="text" value={selectedArticleElement.width ?? "100%"} onChange={(event) => updateElementStyle("width", event.target.value)} />
-                  </div>
-
+                  {/* ── IMAGE-specific panel ── */}
                   {selectedArticleElement.type === "image" && (
-                    <div className="property">
-                      <label>Image upload</label>
-                      <input type="file" accept="image/*" onChange={(event) => event.target.files?.[0] && uploadImage(event.target.files[0])} />
-                      {selectedArticleElement.imageUrl && <img className="image-preview" src={selectedArticleElement.imageUrl} alt="Selected" />}
-                    </div>
-                  )}
-
-                  {selectedArticleElement.type === "gallery" && (
-                    <div className="property">
-                      <label>Gallery images</label>
-                      <div className="gallery-grid">
-                        {(selectedArticleElement.galleryImages ?? []).map((image, index) => (
-                          <div key={index} className="gallery-item">
-                            {image ? <img src={image} alt={`Gallery ${index + 1}`} /> : <div className="gallery-placeholder">Add image</div>}
-                            <input type="file" accept="image/*" onChange={(event) => event.target.files?.[0] && updateGalleryImage(index, event.target.files[0])} />
-                            <button type="button" onClick={() => removeGalleryImage(index)}>Remove</button>
-                          </div>
-                        ))}
-                        <button type="button" className="gallery-add-button" onClick={() => document.getElementById("gallery-upload")?.click()}>Add image</button>
-                        <input id="gallery-upload" type="file" accept="image/*" style={{ display: "none" }} onChange={(event) => event.target.files?.[0] && addGalleryImage(event.target.files[0])} />
-                      </div>
-                    </div>
-                  )}
-
-                  {selectedArticleElement.type === "button" && (
                     <>
                       <div className="property">
-                        <label>Button text</label>
-                        <input type="text" value={selectedArticleElement.content} onChange={(event) => updateElementContent(selectedArticleElement.id, event.target.value)} />
+                        <label>Image upload</label>
+                        <input type="file" accept="image/*" onChange={(event) => event.target.files?.[0] && uploadImage(event.target.files[0])} />
+                        {selectedArticleElement.imageUrl && <img className="image-preview" src={selectedArticleElement.imageUrl} alt="Selected" />}
                       </div>
+
                       <div className="property">
-                        <label>Link</label>
-                        <input type="text" value={selectedArticleElement.link ?? "#"} onChange={(event) => updateElementStyle("link", event.target.value)} />
+                        <label>Display mode</label>
+                        <select value={selectedArticleElement.imageObjectFit ?? "cover"} onChange={(e) => updateElementStyle("imageObjectFit", e.target.value as "cover" | "contain" | "fill")}>
+                          <option value="cover">Crop to fill (cover)</option>
+                          <option value="contain">Fit inside (contain)</option>
+                          <option value="fill">Stretch to fill</option>
+                        </select>
+                      </div>
+
+                      <div className="property">
+                        <label>Height</label>
+                        <div className="prop-slider-row">
+                          <NumericStepper value={selectedArticleElement.imageHeight ?? 280} min={40} max={1200} step={10} onChange={(value) => updateElementStyle("imageHeight", value)} />
+                          <input type="range" min="40" max="1200" step="10" value={selectedArticleElement.imageHeight ?? 280} onChange={(event) => updateElementStyle("imageHeight", Number(event.target.value))} />
+                        </div>
+                      </div>
+
+                      <div className="property">
+                        <label>Zoom {selectedArticleElement.imageZoom ?? 100}%</label>
+                        <div className="prop-slider-row">
+                          <NumericStepper value={selectedArticleElement.imageZoom ?? 100} min={50} max={300} step={5} onChange={(value) => updateElementStyle("imageZoom", value)} />
+                          <input type="range" min="50" max="300" step="5" value={selectedArticleElement.imageZoom ?? 100} onChange={(event) => updateElementStyle("imageZoom", Number(event.target.value))} />
+                        </div>
+                      </div>
+
+                      {(selectedArticleElement.imageObjectFit ?? "cover") !== "contain" && (
+                        <>
+                          <div className="property">
+                            <label>Horizontal position — {selectedArticleElement.imagePositionX ?? 50}%</label>
+                            <input type="range" min="0" max="100" step="1" value={selectedArticleElement.imagePositionX ?? 50} onChange={(event) => updateElementStyle("imagePositionX", Number(event.target.value))} />
+                          </div>
+                          <div className="property">
+                            <label>Vertical position — {selectedArticleElement.imagePositionY ?? 50}%</label>
+                            <input type="range" min="0" max="100" step="1" value={selectedArticleElement.imagePositionY ?? 50} onChange={(event) => updateElementStyle("imagePositionY", Number(event.target.value))} />
+                          </div>
+                        </>
+                      )}
+
+                      <div className="property">
+                        <label>Margin</label>
+                        <div className="slider-stack">
+                          {(["marginTop", "marginBottom"] as const).map((prop, i) => (
+                            <div key={prop} className="slider-row">
+                              <span>{["Top", "Bottom"][i]}</span>
+                              <NumericStepper value={selectedArticleElement[prop] ?? 0} min={0} max={80} onChange={(value) => updateElementStyle(prop, value)} />
+                              <input type="range" min="0" max="80" value={selectedArticleElement[prop] ?? 0} onChange={(event) => updateElementStyle(prop, Number(event.target.value))} className="slider-inline" />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="property">
+                        <label>Border radius</label>
+                        <div className="prop-slider-row">
+                          <NumericStepper value={selectedArticleElement.borderRadius ?? 0} min={0} max={50} onChange={(value) => updateElementStyle("borderRadius", value)} />
+                          <input type="range" min="0" max="50" value={selectedArticleElement.borderRadius ?? 0} onChange={(event) => updateElementStyle("borderRadius", Number(event.target.value))} />
+                        </div>
                       </div>
                     </>
                   )}
 
-                  {selectedArticleElement.type === "columns" && (
-                    <div className="property">
-                      <label>Column content</label>
-                      <div className="column-editor">
-                        <input type="text" value={selectedArticleElement.columnContents?.[0] ?? ""} onChange={(event) => updateColumnContent(0, event.target.value)} />
-                        <input type="text" value={selectedArticleElement.columnContents?.[1] ?? ""} onChange={(event) => updateColumnContent(1, event.target.value)} />
+                  {/* ── GALLERY-specific panel ── */}
+                  {selectedArticleElement.type === "gallery" && (
+                    <>
+                      <div className="property">
+                        <label>Gallery images</label>
+                        <div className="gallery-grid">
+                          {(selectedArticleElement.galleryImages ?? []).map((image, index) => (
+                            <div key={index} className="gallery-item">
+                              {image ? <img src={image} alt={`Gallery ${index + 1}`} /> : <div className="gallery-placeholder">Add image</div>}
+                              <input type="file" accept="image/*" onChange={(event) => event.target.files?.[0] && updateGalleryImage(index, event.target.files[0])} />
+                              <button type="button" onClick={() => removeGalleryImage(index)}>Remove</button>
+                            </div>
+                          ))}
+                          <button type="button" className="gallery-add-button" onClick={() => document.getElementById("gallery-upload")?.click()}>Add image</button>
+                          <input id="gallery-upload" type="file" accept="image/*" style={{ display: "none" }} onChange={(event) => event.target.files?.[0] && addGalleryImage(event.target.files[0])} />
+                        </div>
                       </div>
-                    </div>
+
+                      <div className="property">
+                        <label>Margin</label>
+                        <div className="slider-stack">
+                          {(["marginTop", "marginBottom"] as const).map((prop, i) => (
+                            <div key={prop} className="slider-row">
+                              <span>{["Top", "Bottom"][i]}</span>
+                              <NumericStepper value={selectedArticleElement[prop] ?? 0} min={0} max={80} onChange={(value) => updateElementStyle(prop, value)} />
+                              <input type="range" min="0" max="80" value={selectedArticleElement[prop] ?? 0} onChange={(event) => updateElementStyle(prop, Number(event.target.value))} className="slider-inline" />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  {/* ── TEXT / RICH-TEXT elements ── */}
+                  {selectedArticleElement.type !== "image" && selectedArticleElement.type !== "gallery" && (
+                    <>
+                      {isRichTextElement(selectedArticleElement.type) && (
+                        <div className="property">
+                          <label>Text formatting</label>
+                          <div className="rich-text-toolbar">
+                            <button type="button" className="rich-text-button" onMouseDown={(event) => event.preventDefault()} onClick={() => applyTextFormat("bold")}>B</button>
+                            <button type="button" className="rich-text-button" onMouseDown={(event) => event.preventDefault()} onClick={() => applyTextFormat("italic")}>I</button>
+                            <button type="button" className="rich-text-button" onMouseDown={(event) => event.preventDefault()} onClick={() => applyTextFormat("underline")}>U</button>
+                            <button type="button" className="rich-text-button" onMouseDown={(event) => event.preventDefault()} onClick={() => applyTextFormat("strikeThrough")}>S</button>
+                          </div>
+                        </div>
+                      )}
+
+                      {selectedArticleElement.type !== "divider" && (
+                        <>
+                          <div className="property">
+                            <label>Font</label>
+                            <select value={selectedArticleElement.fontFamily} onChange={(event) => updateElementStyle("fontFamily", event.target.value)}>
+                              <option>Inter</option><option>Arial</option><option>Georgia</option><option>Times New Roman</option><option>Verdana</option>
+                            </select>
+                          </div>
+
+                          <div className="property">
+                            <label>Font size</label>
+                            <div className="prop-slider-row">
+                              <NumericStepper value={selectedArticleElement.fontSize ?? 15} min={8} max={96} onChange={(value) => updateElementStyle("fontSize", value)} />
+                              <input type="range" min="8" max="96" value={selectedArticleElement.fontSize} onChange={(event) => updateElementStyle("fontSize", Number(event.target.value))} />
+                            </div>
+                          </div>
+
+                          <div className="property">
+                            <label>Text color</label>
+                            <div className="color-picker-row">
+                              <input type="color" value={selectedArticleElement.color} onChange={(event) => updateElementStyle("color", event.target.value)} />
+                              <input type="text" value={selectedArticleElement.color} onChange={(event) => updateElementStyle("color", event.target.value)} />
+                            </div>
+                          </div>
+
+                          <div className="property">
+                            <label>Alignment</label>
+                            <div className="alignment-buttons">
+                              <button className={selectedArticleElement.textAlign === "left" ? "active" : ""} onClick={() => updateElementStyle("textAlign", "left")}>←</button>
+                              <button className={selectedArticleElement.textAlign === "center" ? "active" : ""} onClick={() => updateElementStyle("textAlign", "center")}>↔</button>
+                              <button className={selectedArticleElement.textAlign === "right" ? "active" : ""} onClick={() => updateElementStyle("textAlign", "right")}>→</button>
+                            </div>
+                          </div>
+
+                          <div className="property">
+                            <label>Line spacing</label>
+                            <input type="range" min="1" max="3" step="0.1" value={selectedArticleElement.lineHeight} onChange={(event) => updateElementStyle("lineHeight", Number(event.target.value))} />
+                          </div>
+                        </>
+                      )}
+
+                      <div className="property">
+                        <label>Margin</label>
+                        <div className="slider-stack">
+                          {(["marginTop", "marginBottom", "marginLeft", "marginRight"] as const).map((prop, i) => (
+                            <div key={prop} className="slider-row">
+                              <span>{["Top", "Btm", "Left", "Right"][i]}</span>
+                              <NumericStepper value={selectedArticleElement[prop] ?? 0} min={0} max={80} onChange={(value) => updateElementStyle(prop, value)} />
+                              <input type="range" min="0" max="80" value={selectedArticleElement[prop] ?? 0} onChange={(event) => updateElementStyle(prop, Number(event.target.value))} className="slider-inline" />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="property">
+                        <label>Padding</label>
+                        <div className="slider-stack">
+                          {(["paddingTop", "paddingBottom", "paddingLeft", "paddingRight"] as const).map((prop, i) => (
+                            <div key={prop} className="slider-row">
+                              <span>{["Top", "Btm", "Left", "Right"][i]}</span>
+                              <NumericStepper value={selectedArticleElement[prop] ?? 0} min={0} max={80} onChange={(value) => updateElementStyle(prop, value)} />
+                              <input type="range" min="0" max="80" value={selectedArticleElement[prop] ?? 0} onChange={(event) => updateElementStyle(prop, Number(event.target.value))} className="slider-inline" />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="property"><label>Background</label><div className="color-picker-row"><input type="color" value={selectedArticleElement.backgroundColor ?? "#ffffff"} onChange={(event) => updateElementStyle("backgroundColor", event.target.value)} /><input type="text" value={selectedArticleElement.backgroundColor ?? "#ffffff"} onChange={(event) => updateElementStyle("backgroundColor", event.target.value)} /></div></div>
+                      <div className="property">
+                        <label>Border</label>
+                        <div className="property-row">
+                          <input type="number" value={selectedArticleElement.borderWidth ?? 0} onChange={(event) => updateElementStyle("borderWidth", Number(event.target.value))} />
+                          <input type="text" value={selectedArticleElement.borderColor ?? "#dce8ee"} onChange={(event) => updateElementStyle("borderColor", event.target.value)} />
+                        </div>
+                        <div className="prop-slider-row" style={{ marginTop: 8 }}>
+                          <NumericStepper value={selectedArticleElement.borderRadius ?? 0} min={0} max={50} onChange={(value) => updateElementStyle("borderRadius", value)} />
+                          <input type="range" min="0" max="25" value={selectedArticleElement.borderRadius ?? 0} onChange={(event) => updateElementStyle("borderRadius", Number(event.target.value))} />
+                        </div>
+                      </div>
+                      <div className="property"><label>Width</label><input type="text" value={selectedArticleElement.width ?? "100%"} onChange={(event) => updateElementStyle("width", event.target.value)} /></div>
+
+                      {selectedArticleElement.type === "button" && (
+                        <>
+                          <div className="property"><label>Button text</label><input type="text" value={selectedArticleElement.content} onChange={(event) => updateElementContent(selectedArticleElement.id, event.target.value)} /></div>
+                          <div className="property"><label>Link</label><input type="text" value={selectedArticleElement.link ?? "#"} onChange={(event) => updateElementStyle("link", event.target.value)} /></div>
+                        </>
+                      )}
+
+                      {selectedArticleElement.type === "columns" && (
+                        <div className="property">
+                          <label>Column content</label>
+                          <div className="column-editor">
+                            <input type="text" value={selectedArticleElement.columnContents?.[0] ?? ""} onChange={(event) => updateColumnContent(0, event.target.value)} />
+                            <input type="text" value={selectedArticleElement.columnContents?.[1] ?? ""} onChange={(event) => updateColumnContent(1, event.target.value)} />
+                          </div>
+                        </div>
+                      )}
+                    </>
                   )}
                 </>
               )}
@@ -792,15 +1192,26 @@ function App() {
             <div className="panel-content">
               <div className="panel-heading"><h3>Article</h3><p>Manage information about your publication.</p></div>
               <div className="property"><label>Title</label><input type="text" value={articleTitle} onChange={(event) => updateTitleContent(event.target.value)} /></div>
-              <div className="property"><label>Category</label><select defaultValue="School Events"><option>School Events</option><option>Announcements</option><option>News</option><option>Organization</option><option>Features</option></select></div>
-              <div className="property"><label>Author</label><input type="text" placeholder="Author name" /></div>
-              <div className="property"><label>Publication date</label><input type="date" /></div>
-              <div className="property"><label>Description</label><textarea placeholder="Write a short description..." rows={5} /></div>
+              <div className="property">
+                <label>Category</label>
+                <select value={articleMeta.category} onChange={(e) => setArticleMeta((m) => ({ ...m, category: e.target.value }))}>
+                  <option>School Events</option><option>Announcements</option><option>News</option><option>Organization</option><option>Features</option>
+                </select>
+              </div>
+              <div className="property"><label>Author</label><input type="text" placeholder="Author name" value={articleMeta.author} onChange={(e) => setArticleMeta((m) => ({ ...m, author: e.target.value }))} /></div>
+              <div className="property">
+                <label>Status</label>
+                <select value={articleMeta.status} onChange={(e) => setArticleMeta((m) => ({ ...m, status: e.target.value as "draft" | "published" }))}>
+                  <option value="draft">Draft</option><option value="published">Published</option>
+                </select>
+              </div>
+              <div className="property"><label>Description</label><textarea placeholder="Write a short description..." rows={5} value={articleMeta.description} onChange={(e) => setArticleMeta((m) => ({ ...m, description: e.target.value }))} /></div>
             </div>
           )}
         </aside>
       </main>
 
+      {/* ── Preview overlay ─────────────────────────────── */}
       {previewOpen && (
         <div className="preview-overlay">
           <div className="preview-window">
@@ -816,7 +1227,16 @@ function App() {
               </div>
               <button className="primary-button" onClick={() => setPreviewOpen(false)}>Back to Editor</button>
             </header>
-            <div className={`preview-stage ${previewMode}`} style={{ background }}>
+
+            {/* ── Sticky reader header inside preview ── */}
+            <div className="reader-header">
+              <div className="reader-header-inner">
+                <img src="/BITS_BLUE_LOGO.png" alt="BITS Logo" className="reader-header-logo-img" />
+                <span className="reader-header-name">Bedan Information Technology Society</span>
+              </div>
+            </div>
+
+            <div className={`preview-stage ${previewMode}`} style={{ background, backgroundImage: pageBackgroundImage ? `url(${pageBackgroundImage})` : undefined, backgroundSize: "cover", backgroundPosition: "center", backgroundAttachment: "fixed" }}>
               <article className="preview-article" style={{ background: pageBackground, width: `${previewMode === "desktop" ? pageWidth : previewMode === "tablet" ? "720" : "390"}px`, borderRadius: `${pageRadius}px`, boxShadow: pageShadow ? "0 18px 45px rgba(52, 91, 111, 0.10), 0 3px 10px rgba(52, 91, 111, 0.05)" : "none" }}>
                 <div className="blank-article">
                   {elements.map((element) => <div key={element.id}>{renderElement(element, true)}</div>)}
