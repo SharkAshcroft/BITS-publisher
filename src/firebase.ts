@@ -1,5 +1,12 @@
 import { initializeApp } from "firebase/app";
 import {
+  getStorage,
+  ref as storageRef,
+  uploadBytes,
+  getDownloadURL,
+  deleteObject,
+} from "firebase/storage";
+import {
   getFirestore,
   collection,
   doc,
@@ -28,6 +35,7 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app);
+export const storage = getStorage(app);
 
 const FIREBASE_TIMEOUT_MS = 8000;
 
@@ -154,4 +162,33 @@ export async function saveArticle(
 
 export async function deleteArticle(id: string): Promise<void> {
   await withFirebaseTimeout(deleteDoc(doc(db, ARTICLES, id)), "Deleting article");
+}
+
+// ─── Firebase Storage helpers ─────────────────────────────────────────────────
+
+/**
+ * Uploads a File (or Blob) to Firebase Storage under images/<articleId>/<filename>
+ * and returns the public download URL.
+ */
+export async function uploadImageToStorage(
+  file: File,
+  articleId: string,
+  slot: string,          // e.g. "img_abc123" or "gallery_abc123_0" or "pageBg"
+): Promise<string> {
+  const ext = file.name.split(".").pop() ?? "webp";
+  const path = `images/${articleId}/${slot}.${ext}`;
+  const fileRef = storageRef(storage, path);
+  await uploadBytes(fileRef, file);
+  return getDownloadURL(fileRef);
+}
+
+/**
+ * Deletes an image from Firebase Storage by its download URL.
+ * Silently ignores errors (e.g. already deleted).
+ */
+export async function deleteImageFromStorage(url: string): Promise<void> {
+  try {
+    const fileRef = storageRef(storage, url);
+    await deleteObject(fileRef);
+  } catch { /* ignore */ }
 }

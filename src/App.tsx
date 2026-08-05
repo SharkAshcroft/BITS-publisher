@@ -7,6 +7,7 @@ import {
   saveArticle,
   getArticle,
   getFirebaseErrorMessage,
+  uploadImageToStorage,
 } from "./firebase";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -207,8 +208,6 @@ function App() {
       if (!data) return;
       let snap = data.editorState as EditorSnapshot;
       if (snap) {
-        // Rehydrate images stripped before Firestore save
-        snap = loadImagesLocally(id, snap);
         setElements(snap.elements ?? defaultElements());
         setArticleTitle(snap.articleTitle ?? "Untitled Article");
         setBackground(snap.background ?? "#edf7fb");
@@ -290,47 +289,9 @@ function App() {
     }
   };
 
-  // ── Image helpers (keep base64 out of Firestore) ──
-  const isBase64 = (s?: string) => typeof s === "string" && s.startsWith("data:");
-
-  const saveImagesLocally = (id: string, snap: EditorSnapshot) => {
-    try {
-      const images: Record<string, string | string[]> = {};
-      if (isBase64(snap.pageBackgroundImage)) images["pageBg"] = snap.pageBackgroundImage;
-      snap.elements.forEach((el) => {
-        if (isBase64(el.imageUrl)) images[`img_${el.id}`] = el.imageUrl!;
-        if (el.galleryImages?.some(isBase64)) images[`gallery_${el.id}`] = el.galleryImages!;
-      });
-      localStorage.setItem(`bits-images-${id}`, JSON.stringify(images));
-    } catch { /* ignore quota errors */ }
-  };
-
-  const loadImagesLocally = (id: string, snap: EditorSnapshot): EditorSnapshot => {
-    try {
-      const raw = localStorage.getItem(`bits-images-${id}`);
-      if (!raw) return snap;
-      const images = JSON.parse(raw) as Record<string, string | string[]>;
-      return {
-        ...snap,
-        pageBackgroundImage: (images["pageBg"] as string) ?? snap.pageBackgroundImage,
-        elements: snap.elements.map((el) => ({
-          ...el,
-          imageUrl: (images[`img_${el.id}`] as string) ?? el.imageUrl,
-          galleryImages: (images[`gallery_${el.id}`] as string[]) ?? el.galleryImages,
-        })),
-      };
-    } catch { return snap; }
-  };
-
-  const stripImagesFromSnapshot = (snap: EditorSnapshot): EditorSnapshot => ({
-    ...snap,
-    pageBackgroundImage: isBase64(snap.pageBackgroundImage) ? "" : snap.pageBackgroundImage,
-    elements: snap.elements.map((el) => ({
-      ...el,
-      imageUrl: isBase64(el.imageUrl) ? "" : el.imageUrl,
-      galleryImages: el.galleryImages?.map((g) => isBase64(g) ? "" : g),
-    })),
-  });
+  // ── Image helpers ──
+  // Images are now uploaded to Firebase Storage. URLs are stored directly in
+  // Firestore as plain https:// strings, so they are visible to everyone.
 
   const recordHistory = () => {
     const snapshot = captureSnapshot();
@@ -360,13 +321,12 @@ function App() {
     setSaveStatus("saving");
     setSaveError(null);
     const editorState = captureSnapshot();
-    // Strip base64 blobs before sending to Firestore — they exceed the 1 MB limit
-    const firestoreEditorState = stripImagesFromSnapshot(editorState);
+    // Images are already Storage URLs — safe to write to Firestore as-is
     const payload = {
       title: articleTitle,
       ...articleMeta,
       status: publish ? ("published" as const) : articleMeta.status,
-      editorState: firestoreEditorState,
+      editorState,
     };
 
     try {
@@ -382,7 +342,6 @@ function App() {
         setArticleMeta((m) => ({ ...m, status: "published" }));
       }
       saveDraftLocally(editorState, savedId);
-      if (savedId) saveImagesLocally(savedId, editorState);
       setSaveStatus("saved");
       // Navigate to the live article page immediately after publishing
       if (publish && savedId) {
@@ -535,41 +494,56 @@ function App() {
   }, [view, elements, articleTitle, background, pageBackground, pageBackgroundImage, pageWidth, pageShadow, pageRadius, articleMeta, editingId]);
 
   // ── File upload helpers ────────────────────────────
-  /** Convert any image file to a WebP data-URL via an offscreen <canvas>.
-   *  WebP is ~30-60 % smaller than JPEG/PNG at equal quality, which keeps
-   *  localStorage well under its 5 MB quota.  Quality 0.85 is a good default. */
-  const convertToWebP = (file: File, quality = 0.85): Promise<string> =>
-    new Promise((resolve, reject) => {
-      const url = URL.createObjectURL(file);
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement("canvas");
-        canvas.width  = img.naturalWidth;
-        canvas.height = img.naturalHeight;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) { reject(new Error("No 2d context")); return; }
-        ctx.drawImage(img, 0, 0);
-        URL.revokeObjectURL(url);
-        resolve(canvas.toDataURL("image/webp", quality));
-      };
-      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Image load failed")); };
-      img.src = url;
+  // Images are uploaded straight to Firebase Storage and their permanent
+  // download URLs are stored in Firestore, so everyone can see them.
+
+  /** Returns a stable slot name used as the Storage object path segment. */
+  const imageSlot = (label: string) =>
+    `${label}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+  /** Guaranteed article ID — creates an empty draft in Firestore if needed. */
+  const ensureArticleId = async (): Promise<string> => {
+    if (editingId) return editingId;
+    const newId = await createArticle({
+      title: articleTitle,
+      ...articleMeta,
+      editorState: {},
     });
+    setEditingId(newId);
+    return newId;
+  };
 
   const uploadImage = async (file: File) => {
-    const dataUrl = await convertToWebP(file);
-    if (selectedElement) {
+    if (!selectedElement) return;
+    setSaveStatus("saving");
+    try {
+      const articleId = await ensureArticleId();
+      const url = await uploadImageToStorage(file, articleId, imageSlot("img"));
       recordHistory();
       setElements((current) => current.map((element) =>
-        element.id === selectedElement ? { ...element, imageUrl: dataUrl } : element
+        element.id === selectedElement ? { ...element, imageUrl: url } : element
       ));
+      setSaveStatus("saved");
+    } catch (err) {
+      console.error("Image upload failed", err);
+      setSaveStatus("error");
+      setSaveError("Image upload failed — check Firebase Storage rules.");
     }
   };
 
   const uploadPageBackgroundImage = async (file: File) => {
-    const dataUrl = await convertToWebP(file);
-    recordHistory();
-    setPageBackgroundImage(dataUrl);
+    setSaveStatus("saving");
+    try {
+      const articleId = await ensureArticleId();
+      const url = await uploadImageToStorage(file, articleId, imageSlot("pageBg"));
+      recordHistory();
+      setPageBackgroundImage(url);
+      setSaveStatus("saved");
+    } catch (err) {
+      console.error("Background upload failed", err);
+      setSaveStatus("error");
+      setSaveError("Image upload failed — check Firebase Storage rules.");
+    }
   };
 
   const clearPageBackgroundImage = () => {
@@ -579,25 +553,43 @@ function App() {
 
   const addGalleryImage = async (file: File) => {
     if (!selectedArticleElement || selectedArticleElement.type !== "gallery") return;
-    const dataUrl = await convertToWebP(file);
-    recordHistory();
-    setElements((current) => current.map((element) =>
-      element.id === selectedArticleElement.id
-        ? { ...element, galleryImages: [...(element.galleryImages ?? []), dataUrl] }
-        : element
-    ));
+    setSaveStatus("saving");
+    try {
+      const articleId = await ensureArticleId();
+      const url = await uploadImageToStorage(file, articleId, imageSlot("gallery"));
+      recordHistory();
+      setElements((current) => current.map((element) =>
+        element.id === selectedArticleElement.id
+          ? { ...element, galleryImages: [...(element.galleryImages ?? []), url] }
+          : element
+      ));
+      setSaveStatus("saved");
+    } catch (err) {
+      console.error("Gallery upload failed", err);
+      setSaveStatus("error");
+      setSaveError("Image upload failed — check Firebase Storage rules.");
+    }
   };
 
   const updateGalleryImage = async (index: number, file: File) => {
     if (!selectedArticleElement || selectedArticleElement.type !== "gallery") return;
-    const dataUrl = await convertToWebP(file);
-    recordHistory();
-    setElements((current) => current.map((element) => {
-      if (element.id !== selectedArticleElement.id) return element;
-      const nextImages = [...(element.galleryImages ?? [])];
-      nextImages[index] = dataUrl;
-      return { ...element, galleryImages: nextImages };
-    }));
+    setSaveStatus("saving");
+    try {
+      const articleId = await ensureArticleId();
+      const url = await uploadImageToStorage(file, articleId, imageSlot("gallery"));
+      recordHistory();
+      setElements((current) => current.map((element) => {
+        if (element.id !== selectedArticleElement.id) return element;
+        const nextImages = [...(element.galleryImages ?? [])];
+        nextImages[index] = url;
+        return { ...element, galleryImages: nextImages };
+      }));
+      setSaveStatus("saved");
+    } catch (err) {
+      console.error("Gallery update failed", err);
+      setSaveStatus("error");
+      setSaveError("Image upload failed — check Firebase Storage rules.");
+    }
   };
 
   const removeGalleryImage = (index: number) => {
