@@ -184,11 +184,20 @@ export async function uploadImageToStorage(
 
 /**
  * Deletes an image from Firebase Storage by its download URL.
+ * Firebase Storage download URLs encode the object path inside the `name`
+ * query parameter (URL-encoded). We must decode that and pass the bare path
+ * to storageRef() — NOT the full https:// URL.
  * Silently ignores errors (e.g. already deleted).
  */
 export async function deleteImageFromStorage(url: string): Promise<void> {
   try {
-    const fileRef = storageRef(storage, url);
+    // Download URLs look like:
+    //   https://firebasestorage.googleapis.com/v0/b/<bucket>/o/<encoded-path>?...
+    // The object path is the URL-decoded segment after /o/
+    const match = url.match(/\/o\/([^?]+)/);
+    if (!match) return; // not a Firebase Storage URL, skip
+    const storagePath = decodeURIComponent(match[1]);
+    const fileRef = storageRef(storage, storagePath);
     await deleteObject(fileRef);
   } catch { /* ignore */ }
 }

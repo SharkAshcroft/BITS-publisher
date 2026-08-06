@@ -519,10 +519,24 @@ function App() {
     try {
       const articleId = await ensureArticleId();
       const url = await uploadImageToStorage(file, articleId, imageSlot("img"));
-      recordHistory();
-      setElements((current) => current.map((element) =>
-        element.id === selectedElement ? { ...element, imageUrl: url } : element
-      ));
+      // recordHistory MUST come after setElements so the snapshot captures
+      // the new imageUrl, not the pre-upload blank state.
+      setElements((current) => {
+        const next = current.map((element) =>
+          element.id === selectedElement ? { ...element, imageUrl: url } : element
+        );
+        // Push a history entry using the updated elements array directly,
+        // bypassing captureSnapshot() which would read stale React state.
+        const snapshot: EditorSnapshot = {
+          elements: next, articleTitle, background, pageBackground,
+          pageBackgroundImage, pageWidth, pageShadow, pageRadius,
+        };
+        const nextHistory = historyRef.current.slice(0, historyIndexRef.current + 1);
+        nextHistory.push(snapshot);
+        historyRef.current = nextHistory;
+        historyIndexRef.current = nextHistory.length - 1;
+        return next;
+      });
       setSaveStatus("saved");
     } catch (err) {
       console.error("Image upload failed", err);
@@ -536,7 +550,16 @@ function App() {
     try {
       const articleId = await ensureArticleId();
       const url = await uploadImageToStorage(file, articleId, imageSlot("pageBg"));
-      recordHistory();
+      // Push history with the NEW url directly; reading pageBackgroundImage
+      // state here would still return the old value due to React batching.
+      const snapshot: EditorSnapshot = {
+        elements, articleTitle, background, pageBackground,
+        pageBackgroundImage: url, pageWidth, pageShadow, pageRadius,
+      };
+      const nextHistory = historyRef.current.slice(0, historyIndexRef.current + 1);
+      nextHistory.push(snapshot);
+      historyRef.current = nextHistory;
+      historyIndexRef.current = nextHistory.length - 1;
       setPageBackgroundImage(url);
       setSaveStatus("saved");
     } catch (err) {
@@ -557,12 +580,22 @@ function App() {
     try {
       const articleId = await ensureArticleId();
       const url = await uploadImageToStorage(file, articleId, imageSlot("gallery"));
-      recordHistory();
-      setElements((current) => current.map((element) =>
-        element.id === selectedArticleElement.id
-          ? { ...element, galleryImages: [...(element.galleryImages ?? []), url] }
-          : element
-      ));
+      setElements((current) => {
+        const next = current.map((element) =>
+          element.id === selectedArticleElement.id
+            ? { ...element, galleryImages: [...(element.galleryImages ?? []), url] }
+            : element
+        );
+        const snapshot: EditorSnapshot = {
+          elements: next, articleTitle, background, pageBackground,
+          pageBackgroundImage, pageWidth, pageShadow, pageRadius,
+        };
+        const nextHistory = historyRef.current.slice(0, historyIndexRef.current + 1);
+        nextHistory.push(snapshot);
+        historyRef.current = nextHistory;
+        historyIndexRef.current = nextHistory.length - 1;
+        return next;
+      });
       setSaveStatus("saved");
     } catch (err) {
       console.error("Gallery upload failed", err);
@@ -577,13 +610,23 @@ function App() {
     try {
       const articleId = await ensureArticleId();
       const url = await uploadImageToStorage(file, articleId, imageSlot("gallery"));
-      recordHistory();
-      setElements((current) => current.map((element) => {
-        if (element.id !== selectedArticleElement.id) return element;
-        const nextImages = [...(element.galleryImages ?? [])];
-        nextImages[index] = url;
-        return { ...element, galleryImages: nextImages };
-      }));
+      setElements((current) => {
+        const next = current.map((element) => {
+          if (element.id !== selectedArticleElement.id) return element;
+          const nextImages = [...(element.galleryImages ?? [])];
+          nextImages[index] = url;
+          return { ...element, galleryImages: nextImages };
+        });
+        const snapshot: EditorSnapshot = {
+          elements: next, articleTitle, background, pageBackground,
+          pageBackgroundImage, pageWidth, pageShadow, pageRadius,
+        };
+        const nextHistory = historyRef.current.slice(0, historyIndexRef.current + 1);
+        nextHistory.push(snapshot);
+        historyRef.current = nextHistory;
+        historyIndexRef.current = nextHistory.length - 1;
+        return next;
+      });
       setSaveStatus("saved");
     } catch (err) {
       console.error("Gallery update failed", err);
