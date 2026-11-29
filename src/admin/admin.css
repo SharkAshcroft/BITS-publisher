@@ -1,0 +1,46 @@
+/* Shared admin styles (login, gate, events, recruitment, nav). */
+.admin-center { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #edf7fb; flex-direction: column; gap: 12px; }
+.admin-card { width: min(100%, 460px); background: #fff; border: 1px solid #dbe7ee; border-radius: 14px; padding: 28px; box-shadow: 0 18px 45px rgba(52, 91, 111, 0.1); }
+.admin-card h1, .admin-card h2 { margin: 0 0 8px; color: #1b2b45; }
+.admin-login { text-align: center; }
+.admin-login-logo { width: 64px; height: auto; margin-bottom: 8px; }
+.admin-hint { color: #5b6f80; font-size: 14px; line-height: 1.5; }
+.admin-hint code, .admin-card code { background: #eef3f7; padding: 2px 6px; border-radius: 4px; word-break: break-all; font-size: 12px; }
+.admin-form { display: flex; flex-direction: column; gap: 14px; text-align: left; margin-top: 12px; }
+.admin-form--wide { width: min(100%, 760px); margin: 18px 0; }
+.admin-form label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600; color: #2a3d50; }
+.admin-form input, .admin-form select, .admin-form textarea { border: 1px solid #c7d6e0; border-radius: 8px; padding: 10px 12px; font-size: 14px; background: #fff; color: #1b2b45; }
+.admin-form input:focus, .admin-form select:focus, .admin-form textarea:focus { outline: 2px solid #326cba; outline-offset: 1px; }
+.admin-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.admin-check { flex-direction: row !important; align-items: center; gap: 8px !important; font-weight: 500 !important; }
+.admin-check input { width: auto; }
+.admin-radios { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.admin-radios legend { font-size: 13px; font-weight: 600; color: #2a3d50; margin-bottom: 6px; }
+.admin-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
+.admin-link-button { text-decoration: none; display: inline-flex; align-items: center; }
+.admin-text-button { background: none; border: 0; color: #326cba; text-decoration: underline; padding: 6px; font-size: 13px; cursor: pointer; display: inline-block; }
+.admin-msg { padding: 10px 12px; border-radius: 8px; font-size: 13px; margin: 0; }
+.admin-msg--error { background: #fdecec; color: #8a1c1c; border: 1px solid #f2c1c1; }
+.admin-msg--info { background: #e8f3fd; color: #14407a; border: 1px solid #b8d4f0; }
+.admin-divider { display: flex; align-items: center; gap: 10px; margin: 18px 0 12px; color: #7a8c99; font-size: 12px; }
+.admin-divider::before, .admin-divider::after { content: ""; flex: 1; height: 1px; background: #dbe7ee; }
+.admin-spinner { width: 28px; height: 28px; border: 3px solid #cfe0ea; border-top-color: #326cba; border-radius: 50%; animation: admin-spin 0.8s linear infinite; }
+@keyframes admin-spin { to { transform: rotate(360deg); } }
+
+.admin-page { min-height: 100vh; background: #edf7fb; }
+.admin-body { max-width: 980px; margin: 0 auto; padding: 28px 24px 80px; }
+.admin-nav { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.admin-nav a, .admin-nav-signout { padding: 8px 12px; border-radius: 8px; color: #2a3d50; text-decoration: none; font-size: 14px; background: none; border: 0; cursor: pointer; }
+.admin-nav a.active { background: #dcecf6; color: #14407a; font-weight: 600; }
+.admin-nav a:hover, .admin-nav-signout:hover { background: #e8f1f6; }
+.admin-nav a:focus-visible, .admin-nav-signout:focus-visible { outline: 2px solid #326cba; }
+.admin-list { list-style: none; padding: 0; margin: 18px 0 0; display: flex; flex-direction: column; gap: 10px; }
+.admin-list-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; background: #fff; border: 1px solid #dbe7ee; border-radius: 12px; padding: 14px 16px; }
+.admin-list-row small { display: block; color: #5b6f80; margin-top: 4px; }
+.admin-pill { margin-left: 8px; padding: 2px 8px; border-radius: 999px; background: #dcecf6; color: #14407a; font-size: 11px; font-weight: 700; }
+.admin-danger { color: #8a1c1c; }
+.admin-empty { padding: 32px; text-align: center; color: #5b6f80; background: #fff; border: 1px dashed #c7d6e0; border-radius: 12px; margin-top: 18px; }
+.admin-thumb { display: flex; align-items: center; gap: 12px; }
+.admin-thumb img { width: 160px; height: 96px; object-fit: cover; border-radius: 8px; border: 1px solid #dbe7ee; }
+.admin-root .topbar { gap: 16px; flex-wrap: wrap; }
+@media (max-width: 640px) { .admin-grid-2 { grid-template-columns: 1fr; } }

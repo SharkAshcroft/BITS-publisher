@@ -1,0 +1,33 @@
+rules_version = '2';
+
+// BITS website — Cloud Storage security rules.
+// Images are readable by everyone (they are embedded in public pages); only editors can
+// upload or delete, and only images up to 10 MB.
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isEditor() {
+      return request.auth != null
+        && firestore.exists(/databases/(default)/documents/admins/$(request.auth.uid));
+    }
+
+    function validImage() {
+      return request.resource.contentType.matches('image/.*')
+        && request.resource.size < 10 * 1024 * 1024;
+    }
+
+    match /images/{articleId}/{fileName} {
+      allow read: if true;
+      allow write: if isEditor() && (request.method == 'delete' || validImage());
+    }
+
+    match /events/{eventId}/{fileName} {
+      allow read: if true;
+      allow write: if isEditor() && (request.method == 'delete' || validImage());
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

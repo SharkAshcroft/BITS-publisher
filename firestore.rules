@@ -1,0 +1,51 @@
+rules_version = '2';
+
+// BITS website — Firestore security rules.
+//
+// Editors are users with a document at admins/<their uid>. Those documents can only be
+// created from the Firebase console (or Admin SDK): clients can never grant themselves access.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isEditor() {
+      return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    // A signed-in user may only check whether THEY are an editor.
+    match /admins/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list, write: if false;
+    }
+
+    // Public visitors can read PUBLISHED articles only. Drafts are visible to editors only.
+    match /articles/{articleId} {
+      allow get: if resource.data.status == 'published' || isEditor();
+      allow list: if resource.data.status == 'published' || isEditor();
+      allow create: if isEditor()
+        && request.resource.data.keys().hasAny(['title'])
+        && request.resource.data.status in ['draft', 'published'];
+      allow update: if isEditor()
+        && request.resource.data.status in ['draft', 'published'];
+      allow delete: if isEditor();
+    }
+
+    // Events and site settings are public to read, editor-only to change.
+    match /events/{eventId} {
+      allow read: if true;
+      allow write: if isEditor();
+    }
+
+    match /siteSettings/{docId} {
+      allow read: if true;
+      allow write: if isEditor();
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
