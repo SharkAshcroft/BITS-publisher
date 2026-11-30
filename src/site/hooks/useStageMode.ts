@@ -1,6 +1,19 @@
 import { useState } from "react";
 import { useReducedMotion } from "./useReducedMotion";
 
+let capableCache: boolean | null = null;
+/** WebGL available and not a low-end / data-saver device. Probed once, synchronously (client-only app). */
+function canRunRichMotion(): boolean {
+  if (capableCache === null) capableCache = webglAvailable() && !lowEndDevice();
+  return capableCache;
+}
+
+/** True when heavy WebGL effects (3D stage, fluid reveal) may run. */
+export function useRichMotion(): boolean {
+  const reduced = useReducedMotion();
+  return !reduced && canRunRichMotion();
+}
+
 export type StageMode = "webgl" | "static";
 
 function webglAvailable(): boolean {
@@ -30,7 +43,7 @@ export function useStageMode(): { mode: StageMode; fail: () => void } {
   const reduced = useReducedMotion();
   const [failed, setFailed] = useState(false);
   // Client-only app: safe to probe capabilities synchronously on first render, which avoids a layout jump.
-  const [capable] = useState(() => webglAvailable() && !lowEndDevice());
+  const [capable] = useState(canRunRichMotion);
 
   const mode: StageMode = !reduced && !failed && capable ? "webgl" : "static";
   return { mode, fail: () => setFailed(true) };

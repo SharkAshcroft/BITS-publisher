@@ -97,7 +97,7 @@ export default function Nav() {
         </button>
       </div>
 
-      <div id="mobile-menu" ref={panelRef} className="s-nav__panel" hidden={!open}>
+      <div id="mobile-menu" ref={panelRef} className="s-nav__panel" hidden={!open} data-lenis-prevent>
         <nav aria-label="Mobile">
           <ul>
             {NAV_LINKS.map((link, i) => (

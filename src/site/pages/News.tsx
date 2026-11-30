@@ -4,6 +4,7 @@ import { usePublishedArticles } from "../../lib/content";
 import ArticleCard from "../components/ArticleCard";
 import { SearchIcon } from "../components/Icons";
 import { EmptyState, ErrorState, Loading } from "../components/StateViews";
+import { PHOTOS } from "../../data/org";
 import PageHero from "../components/PageHero";
 import { useDocumentMeta } from "../hooks/useDocumentMeta";
 import "../styles/pages.css";
@@ -42,7 +43,7 @@ export default function News() {
 
   return (
     <>
-      <PageHero eyebrow="News & announcements" title={<>Stories from <em>the society.</em></>} lede="Announcements, events and features published by BITS." />
+      <PageHero image={PHOTOS.assembly.src} eyebrow="News & announcements" title={<>Stories from <em>the society.</em></>} lede="Announcements, events and features published by BITS." />
       <section className="s-section s-section--paper on-light" aria-label="Articles">
         <div className="s-container news">
           {articles.status === "loading" && <Loading label="Loading articles…" rows={6} />}

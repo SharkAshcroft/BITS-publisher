@@ -3,6 +3,7 @@ import { ACTIVITIES } from "../../data/activities";
 import { splitEvents, useEvents } from "../../lib/content";
 import Glyph from "../components/Glyph";
 import { ArrowRight } from "../components/Icons";
+import { PHOTOS } from "../../data/org";
 import PageHero from "../components/PageHero";
 import { useDocumentMeta } from "../hooks/useDocumentMeta";
 import "../styles/pages.css";
@@ -15,7 +16,7 @@ export default function Activities() {
 
   return (
     <>
-      <PageHero eyebrow="Activities" title={<>Six ways to <em>learn, build</em> and belong.</>} lede="The official activities of the Bedan Information Technology Society." />
+      <PageHero image={PHOTOS.audience.src} eyebrow="Activities" title={<>Six ways to <em>learn, build</em> and belong.</>} lede="The official activities of the Bedan Information Technology Society." />
       <section className="s-section s-section--paper on-light" aria-label="Official activities">
         <div className="s-container">
           <ol className="acts">

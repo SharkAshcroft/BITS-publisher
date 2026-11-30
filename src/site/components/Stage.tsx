@@ -1,8 +1,12 @@
 import { lazy, Suspense, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-import { ORG } from "../../data/org";
+import { ORG, PHOTOS } from "../../data/org";
+import { gsap, ScrollTrigger } from "../lib/motion";
+import { getLenis } from "../lib/lenis-instance";
 import { useStageMode } from "../hooks/useStageMode";
 import Button from "./Button";
+import LiquidReveal from "./LiquidReveal";
+import Magnet from "../vendor/Magnet";
 import { ArrowRight } from "./Icons";
 
 const StageCanvas = lazy(() => import("./StageCanvas"));
@@ -25,13 +29,6 @@ export default function Stage() {
     if (!animated) return;
     const root = rootRef.current;
     if (!root) return;
-    let cancelled = false;
-    let revert: (() => void) | null = null;
-
-    // GSAP is loaded on demand so it never blocks the first paint (or the static fallback).
-    void Promise.all([import("gsap"), import("gsap/ScrollTrigger")]).then(([{ gsap }, { ScrollTrigger }]) => {
-      if (cancelled) return;
-      gsap.registerPlugin(ScrollTrigger);
     const ctx = gsap.context(() => {
       const q = gsap.utils.selector(root);
       const [hero, intro, mission, vision] = ["hero", "intro", "mission", "vision"].map((n) => q(`[data-panel="${n}"]`)[0]);
@@ -49,7 +46,7 @@ export default function Stage() {
           trigger: root,
           start: "top top",
           end: "bottom bottom",
-          scrub: 0.6,
+          scrub: true, // Lenis already smooths the scroll; extra scrub easing here is what used to cause lag/snapping
           onUpdate: (self) => {
             progressRef.current = self.progress;
             const p = self.progress;
@@ -70,13 +67,8 @@ export default function Stage() {
         .fromTo(ghost, { xPercent: 8 }, { xPercent: -42, duration: 1 }, 0)
         .set({}, {}, 1);
     }, root);
-      revert = () => ctx.revert();
-    });
-
-    return () => {
-      cancelled = true;
-      revert?.();
-    };
+    ScrollTrigger.refresh();
+    return () => ctx.revert();
   }, [animated]);
 
   return (
@@ -84,6 +76,7 @@ export default function Stage() {
       <div className="stage__sticky">
         <div className="stage__bg" aria-hidden="true" />
         <div className="stage__ghost" aria-hidden="true">BITS</div>
+        <LiquidReveal className="stage__liquid" progressRef={progressRef} images={[PHOTOS.team.src, PHOTOS.assembly.src, PHOTOS.audience.src, PHOTOS.team.src]} />
 
         {animated ? (
           <Suspense fallback={null}>
@@ -104,10 +97,10 @@ export default function Stage() {
               Where future IT professionals learn, build, and <em className="s-serif">lead</em> in the digital age.
             </p>
             <div className="panel__actions">
-              <Button to="/about">Explore BITS</Button>
-              <Button to="/activities" variant="ghost">Discover Our Activities</Button>
+              <Magnet padding={70} magnetStrength={5} maxOffset={14}><Button to="/about">Explore BITS</Button></Magnet>
+              <Magnet padding={70} magnetStrength={5} maxOffset={14}><Button to="/activities" variant="ghost">Discover Our Activities</Button></Magnet>
             </div>
-            <button type="button" className="stage__cue" onClick={() => window.scrollBy({ top: window.innerHeight, behavior: "smooth" })}>
+            <button type="button" className="stage__cue" onClick={() => { const l = getLenis(); if (l) l.scrollTo(window.scrollY + window.innerHeight * 0.9, { duration: 1.4 }); else window.scrollBy({ top: window.innerHeight, behavior: "smooth" }); }}>
               <span className="stage__cue-line" aria-hidden="true" />
               Scroll to explore
             </button>

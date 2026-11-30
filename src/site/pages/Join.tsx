@@ -2,7 +2,6 @@ import { ORG, PHOTOS } from "../../data/org";
 import Button from "../components/Button";
 import PageHero from "../components/PageHero";
 import RecruitmentStatus from "../components/RecruitmentStatus";
-import RevealLens from "../components/RevealLens";
 import { useDocumentMeta } from "../hooks/useDocumentMeta";
 import "../styles/home.css";
 import "../styles/pages.css";
@@ -18,7 +17,7 @@ export default function Join() {
   useDocumentMeta({ title: "Join BITS", path: "/join", description: "Apply to become a BITS officer or committee member. Recruitment forms typically open at the start of each semester." });
   return (
     <>
-      <PageHero eyebrow="Join BITS" title={<>Find your place in <em>the society.</em></>} lede="BITS welcomes students who want to learn, collaborate and serve as an officer or as part of a committee." />
+      <PageHero image={PHOTOS.team.src} eyebrow="Join BITS" title={<>Find your place in <em>the society.</em></>} lede="BITS welcomes students who want to learn, collaborate and serve as an officer or as part of a committee." />
 
       <section className="s-section s-section--navy on-dark" aria-labelledby="status-title">
         <div className="s-container join-status">
@@ -60,30 +59,6 @@ export default function Join() {
           <ul className="why">
             {OPPORTUNITIES.map((o) => <li key={o}>{o}</li>)}
           </ul>
-        </div>
-      </section>
-
-      <section className="s-section s-section--deep on-dark" aria-labelledby="room-title">
-        <div className="s-container people">
-          <div className="s-section-head people__copy">
-            <p className="s-eyebrow is-light">A seat in the room</p>
-            <h2 id="room-title" className="s-display">The community is <em>waiting.</em></h2>
-          </div>
-          <RevealLens
-            className="reveal--assembly"
-            label="Interactive photograph of a BITS gathering. Moving the pointer uncovers the full-colour version."
-            radius={200}
-            top={<div className="duo"><img src={PHOTOS.assembly.src} alt="" loading="lazy" decoding="async" /></div>}
-            bottom={
-              <div className="full">
-                <img src={PHOTOS.assembly.src} alt={PHOTOS.assembly.alt} loading="lazy" decoding="async" />
-                <div className="full__cap">
-                  <img src="/brand/bits-red.png" alt="" width={54} height={62} />
-                  <p>A BITS gathering, in full colour.<small>{ORG.motto}</small></p>
-                </div>
-              </div>
-            }
-          />
         </div>
       </section>
 

@@ -17,7 +17,7 @@ export default function Events() {
 
   return (
     <>
-      <PageHero eyebrow="Events" title={<>Gather. <em>Learn.</em> Celebrate.</>} lede="Events organized by BITS. Only events confirmed by the organization are listed." />
+      <PageHero image={PHOTOS.assembly.src} eyebrow="Events" title={<>Gather. <em>Learn.</em> Celebrate.</>} lede="Events organized by BITS. Only events confirmed by the organization are listed." />
       <section className="s-section s-section--paper on-light" aria-label="Events">
         <div className="s-container evts">
           {events.status === "loading" && <Loading label="Loading events…" rows={3} />}

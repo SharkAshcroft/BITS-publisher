@@ -42,11 +42,20 @@ require an editor, enforced by the rules (not just hidden in the UI).
 
 ## Interaction systems
 
-- **Scroll-driven 3D** — `site/components/Stage.tsx` (GSAP ScrollTrigger timeline for text) and `stage-scene.ts`
-  (Three.js: layered BITS logo, node network). Native scrolling, fully reversible. Falls back to a static, fully readable
-  layout for reduced motion, no WebGL, low-end/data-saver devices, or a lost GL context. Three.js and GSAP load lazily.
-- **Cursor reveal** — `site/components/RevealLens.tsx` (CSS radial mask). Mouse follow, touch tap/drag, arrow-key
-  control, and a button that reveals everything. The hidden layer is real DOM content available to screen readers.
+- **Smooth scroll (Lenis)** — `site/components/SmoothScroll.tsx`. One Lenis instance driven by GSAP's ticker, so
+  ScrollTrigger, the 3D stage, the marquee and the fluid all read the same smoothed scroll. Off for reduced motion.
+- **Scroll-driven 3D stage (GSAP + Three.js)** — `Stage.tsx` (ScrollTrigger timeline for the text panels) and
+  `stage-scene.ts`. The logo follows one continuous spline (monotone cubic) and stays face-on; there is no easing to a
+  stop between sections. Fully reversible. Falls back to a static, readable layout for reduced motion, no WebGL,
+  low-end/data-saver devices, or a lost GL context. Three.js loads lazily.
+- **Liquid cursor reveal** — `liquid-fluid.ts` + `LiquidReveal.tsx`. A small GPU fluid simulation (Navier–Stokes with
+  vorticity and pressure projection). Your cursor stirs it and the liquid peels the page back to reveal a photograph; the
+  photo changes with each hero section, scrolling stirs it too (so touch devices get it), and every inner-page header
+  has the same effect. Decorative only (aria-hidden); reduced motion / no WebGL get a faint static photo.
+  Tuning constants (density, vorticity, refraction, rim colour) are at the top of `liquid-fluid.ts`.
+- **Section choreography (GSAP)** — `hooks/useSectionMotion.ts`: SplitText line-mask headings and ScrollTrigger batches.
+- **React Bits** — `Magnet` (`site/vendor/Magnet.tsx`, MIT + Commons Clause, unmodified) on the hero buttons; the
+  marquee (`Marquee.tsx`) follows React Bits' ScrollVelocity idea, rebuilt on GSAP + Lenis.
 
 ## Known limits
 

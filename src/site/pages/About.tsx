@@ -11,6 +11,7 @@ export default function About() {
   return (
     <>
       <PageHero
+        image={PHOTOS.team.src}
         eyebrow="About BITS"
         title={<>A center for <em>learning, innovation</em> and service.</>}
         lede="Meet the official student organization of the Department of Information Technology at San Beda College Alabang."

@@ -9,7 +9,7 @@ import Button from "../components/Button";
 import EventCard from "../components/EventCard";
 import { ArrowRight, FacebookIcon, InstagramIcon } from "../components/Icons";
 import RecruitmentStatus from "../components/RecruitmentStatus";
-import RevealLens from "../components/RevealLens";
+import Marquee from "../components/Marquee";
 import Stage from "../components/Stage";
 import { EmptyState, ErrorState, Loading } from "../components/StateViews";
 import { useDocumentMeta } from "../hooks/useDocumentMeta";
@@ -56,45 +56,6 @@ function ActivitiesRail() {
           </div>
         </div>
         <Button to="/activities" variant="ghost" className="on-light">See every activity</Button>
-      </div>
-    </section>
-  );
-}
-
-function PeopleReveal() {
-  return (
-    <section className="s-section s-section--deep people-section" aria-labelledby="people-title">
-      <div className="s-container people">
-        <div className="s-section-head people__copy on-dark">
-          <p className="s-eyebrow is-light">The people behind the circuit</p>
-          <h2 id="people-title" className="s-display">Technology is <em>built by people.</em></h2>
-          <p className="s-lede">
-            BITS is a student organization, and its work happens through collaboration. Look closer to see the
-            team beyond the blue.
-          </p>
-        </div>
-        <RevealLens
-          label="Interactive photograph of BITS members. Moving the pointer uncovers the full-colour version."
-          radius={190}
-          top={
-            <div className="duo">
-              <img src={PHOTOS.team.src} srcSet={`${PHOTOS.team.small} 900w, ${PHOTOS.team.src} 1800w`} sizes="(min-width: 1280px) 1200px, 100vw" alt="" loading="lazy" decoding="async" />
-              <img className="duo__mark" src="/brand/bits-blue.png" alt="" width={160} height={160} loading="lazy" />
-            </div>
-          }
-          bottom={
-            <div className="full">
-              <img src={PHOTOS.team.src} srcSet={`${PHOTOS.team.small} 900w, ${PHOTOS.team.src} 1800w`} sizes="(min-width: 1280px) 1200px, 100vw" alt={PHOTOS.team.alt} loading="lazy" decoding="async" />
-              <div className="full__cap">
-                <img src="/brand/bits-red.png" alt="" width={54} height={62} />
-                <p>
-                  The Bedan Information Technology Society, in full colour.
-                  <small>{ORG.motto}</small>
-                </p>
-              </div>
-            </div>
-          }
-        />
       </div>
     </section>
   );
@@ -228,7 +189,7 @@ export default function Home() {
     <>
       <Stage />
       <ActivitiesRail />
-      <PeopleReveal />
+      <Marquee label={`${ORG.motto}: learn, build, lead`} items={[ORG.motto, "Learn", "Build", "Lead"]} />
       <LatestUpdates />
       <EventsHighlights />
       <JoinCta />

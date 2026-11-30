@@ -3,30 +3,76 @@ import * as THREE from "three";
 export type SceneHandle = { dispose: () => void };
 type Progress = { current: number };
 
-// Logo keyframes: [progress, x, y, z, rotX, rotY, scale, spread]
-// Wide layout puts the logo opposite the active text panel; narrow layout parks it above the text.
-const KEYS: number[][] = [
-  [0.0, 2.6, 0.0, 0.0, 0.0, -0.45, 1.0, 1.0],
-  [0.2, 2.6, 0.1, 0.0, 0.05, 0.1, 1.0, 1.0],
-  [0.3, -2.8, 0.0, -1.0, 0.0, 1.0, 0.85, 2.6],
-  [0.46, -2.8, 0.15, -1.0, 0.08, 1.35, 0.85, 1.0],
-  [0.55, 2.9, 0.0, -2.2, 0.0, -1.1, 0.9, 2.6],
-  [0.7, 2.9, 0.1, -2.2, -0.08, -0.8, 0.9, 1.0],
-  [0.8, -2.9, 0.0, -3.4, 0.0, 1.5, 1.0, 2.6],
-  [1.0, -1.2, 0.3, -6.0, 0.12, 2.5, 1.15, 1.0],
+// ── Logo path ────────────────────────────────────────────────────────────────
+// One continuous spline through these waypoints: [progress, x, y, z, pitch, yaw, scale].
+// The logo stays mostly face-on (|yaw| <= ~0.6 rad) so it never turns edge-on into a sliver, and it
+// swoops through the centre at depth while text panels are swapped, instead of easing to a stop
+// at every waypoint (which is what read as "stuck, then snapping").
+const WAYPOINTS: number[][] = [
+  [0.0, 2.6, 0.0, 0.0, 0.0, -0.35, 1.0],
+  [0.12, 2.6, 0.08, 0.0, 0.03, 0.0, 1.0],
+  [0.25, 0.0, 0.0, -2.2, 0.0, 0.25, 0.85],
+  [0.36, -2.8, 0.05, -1.0, 0.04, 0.55, 0.88],
+  [0.44, -2.8, 0.15, -1.0, 0.06, 0.45, 0.88],
+  [0.52, 0.0, 0.0, -2.4, 0.0, 0.0, 0.85],
+  [0.62, 2.9, 0.05, -1.4, -0.04, -0.55, 0.9],
+  [0.7, 2.9, 0.12, -1.4, -0.06, -0.45, 0.9],
+  [0.76, 0.0, 0.0, -2.6, 0.0, 0.0, 0.88],
+  [0.87, -2.7, 0.1, -2.3, 0.04, 0.5, 0.95],
+  [1.0, -2.6, 0.2, -3.0, 0.06, 0.6, 1.0],
 ];
+const BUMPS = [0.25, 0.52, 0.76]; // moments the layered logo briefly "explodes" in depth
 
-const smooth = (t: number) => t * t * (3 - 2 * t);
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 
-function sample(p: number) {
-  let i = 0;
-  while (i < KEYS.length - 2 && p > KEYS[i + 1][0]) i++;
-  const a = KEYS[i];
-  const b = KEYS[i + 1];
-  const t = smooth(clamp01((p - a[0]) / (b[0] - a[0])));
-  return a.slice(1).map((v, k) => v + (b[k + 1] - v) * t);
+/** Monotone cubic Hermite (Fritsch–Carlson) per channel: C1-continuous, never overshoots the waypoints. */
+function makeSpline(points: number[][]) {
+  const n = points.length;
+  const channels = points[0].length - 1;
+  const t = points.map((p) => p[0]);
+  const tangents: number[][] = [];
+  for (let c = 1; c <= channels; c++) {
+    const y = points.map((p) => p[c]);
+    const d = Array.from({ length: n - 1 }, (_, i) => (y[i + 1] - y[i]) / (t[i + 1] - t[i]));
+    const m = new Array<number>(n).fill(0);
+    m[0] = d[0];
+    m[n - 1] = d[n - 2];
+    for (let i = 1; i < n - 1; i++) m[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2;
+    for (let i = 0; i < n - 1; i++) {
+      if (d[i] === 0) {
+        m[i] = 0;
+        m[i + 1] = 0;
+        continue;
+      }
+      const a = m[i] / d[i];
+      const b = m[i + 1] / d[i];
+      const h = Math.hypot(a, b);
+      if (h > 3) {
+        m[i] = (3 * a * d[i]) / h;
+        m[i + 1] = (3 * b * d[i]) / h;
+      }
+    }
+    tangents.push(m);
+  }
+  return (p: number): number[] => {
+    const x = clamp01(p);
+    let i = 0;
+    while (i < n - 2 && x > t[i + 1]) i++;
+    const h = t[i + 1] - t[i];
+    const u = (x - t[i]) / h;
+    const u2 = u * u;
+    const u3 = u2 * u;
+    const h00 = 2 * u3 - 3 * u2 + 1;
+    const h10 = u3 - 2 * u2 + u;
+    const h01 = -2 * u3 + 3 * u2;
+    const h11 = u3 - u2;
+    return tangents.map((m, k) => {
+      const c = k + 1;
+      return h00 * points[i][c] + h10 * h * m[i] + h01 * points[i + 1][c] + h11 * h * m[i + 1];
+    });
+  };
 }
+const sampleLogo = makeSpline(WAYPOINTS);
 
 function glowTexture() {
   const c = document.createElement("canvas");
@@ -99,10 +145,9 @@ export function createStageScene(host: HTMLElement, progress: Progress, onFail: 
   glow.position.z = -1;
   scene.add(glow);
 
-  // ── Node network: echoes the circuit nodes in the mane. Disperses on scroll and re-forms as a ring.
+  // ── Node network: echoes the circuit nodes in the mane. Swells outward as you scroll.
   const N = small ? 64 : 120;
   const base = new Float32Array(N * 3);
-  const ring = new Float32Array(N * 3);
   const pos = new Float32Array(N * 3);
   for (let i = 0; i < N; i++) {
     const r = 5.2 + Math.random() * 3.6;
@@ -111,10 +156,6 @@ export function createStageScene(host: HTMLElement, progress: Progress, onFail: 
     base[i * 3] = r * Math.sin(ph) * Math.cos(th);
     base[i * 3 + 1] = r * Math.sin(ph) * Math.sin(th) * 0.7;
     base[i * 3 + 2] = r * Math.cos(ph) - 2;
-    const a = (i / N) * Math.PI * 2;
-    ring[i * 3] = Math.cos(a) * 6.2;
-    ring[i * 3 + 1] = Math.sin(a) * 3.4;
-    ring[i * 3 + 2] = -4 + Math.sin(a * 3) * 0.6;
   }
   pos.set(base);
   const pointsGeo = new THREE.BufferGeometry();
@@ -173,17 +214,22 @@ export function createStageScene(host: HTMLElement, progress: Progress, onFail: 
 
   let raf = 0;
   let smoothP = progress.current;
-  const clock = new THREE.Clock();
+  const t0 = performance.now();
+  let lastTime = 0;
 
   const tick = () => {
     raf = requestAnimationFrame(tick);
     if (!visible || document.hidden) return;
-    const time = clock.getElapsedTime();
-    smoothP += (progress.current - smoothP) * 0.14;
+    const time = (performance.now() - t0) / 1000;
+    const dt = Math.min(0.05, time - lastTime);
+    lastTime = time;
+    // Frame-rate independent damping on top of Lenis' own smoothing: removes tiny scroll jitter only.
+    smoothP += (progress.current - smoothP) * (1 - Math.exp(-dt * 14));
     const p = smoothP;
     if (loaded && fade < 1) fade = Math.min(1, fade + 0.035);
 
-    const [x, y, z, rx, ry, sc, spread] = sample(p);
+    const [x, y, z, rx, ry, sc] = sampleLogo(p);
+    const spread = 1 + BUMPS.reduce((acc, c) => acc + Math.exp(-(((p - c) / 0.045) ** 2)), 0) * 1.1;
     const nx = narrow ? x * 0.12 : x;
     const ny = narrow ? y + 1.55 : y;
     const s = narrow ? sc * 0.55 : sc;
@@ -195,18 +241,18 @@ export function createStageScene(host: HTMLElement, progress: Progress, onFail: 
     logo.scale.setScalar(s);
     layers.forEach((m, i) => {
       m.position.z = (m.userData.base as number) * spread;
-      layerMats[i].opacity = (m.userData.alpha as number) * fade * (p > 0.9 ? 1 - (p - 0.9) * 3 : 1);
+      layerMats[i].opacity = (m.userData.alpha as number) * fade;
     });
     glow.material.opacity = 0.55 * fade;
     glow.position.set(nx, ny, z - 1.2);
 
-    // Network: spreads outward through the middle, re-forms as a ring at the end.
-    const morph = smooth(clamp01((p - 0.78) / 0.2));
-    const swell = 1 + Math.sin(clamp01(p) * Math.PI) * 0.45;
+    // Network: swells outward as you scroll and drifts gently. It never rotates far enough to go edge-on
+    // (that is what used to collapse it into a vertical clump at the end).
+    const swell = 1 + p * 0.55 + Math.sin(clamp01(p) * Math.PI) * 0.2;
     for (let i = 0; i < N * 3; i += 3) {
-      pos[i] = (base[i] * swell) * (1 - morph) + ring[i] * morph;
-      pos[i + 1] = (base[i + 1] * swell) * (1 - morph) + ring[i + 1] * morph;
-      pos[i + 2] = (base[i + 2] * swell) * (1 - morph) + ring[i + 2] * morph;
+      pos[i] = base[i] * swell;
+      pos[i + 1] = base[i + 1] * swell;
+      pos[i + 2] = base[i + 2] * swell;
     }
     pointsGeo.attributes.position.needsUpdate = true;
     for (let e = 0; e < edges.length; e++) {
@@ -216,10 +262,11 @@ export function createStageScene(host: HTMLElement, progress: Progress, onFail: 
       linePos[e * 3 + 2] = pos[n + 2];
     }
     lineGeo.attributes.position.needsUpdate = true;
-    network.rotation.y = p * 1.4 + time * 0.03;
-    network.rotation.x = Math.sin(time * 0.2) * 0.05;
-    pointsMat.opacity = 0.85 * fade;
-    lineMat.opacity = (0.16 + 0.12 * Math.sin(p * Math.PI)) * fade;
+    network.rotation.y = Math.sin(p * Math.PI * 1.5) * 0.28 + Math.sin(time * 0.12) * 0.05;
+    network.rotation.x = Math.sin(time * 0.2) * 0.04 + p * 0.1;
+    const tail = 1 - clamp01((p - 0.88) / 0.12) * 0.55; // ease the network back at the very end
+    pointsMat.opacity = 0.85 * fade * tail;
+    lineMat.opacity = (0.16 + 0.1 * Math.sin(p * Math.PI)) * fade * tail;
 
     camera.position.z = 9 - Math.sin(clamp01(p) * Math.PI) * 1.2;
     camera.position.x = pointer.x * 0.25;

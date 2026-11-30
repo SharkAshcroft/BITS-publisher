@@ -1,4 +1,4 @@
-import { ORG } from "../../data/org";
+import { ORG, PHOTOS } from "../../data/org";
 import { FacebookIcon, InstagramIcon, MailIcon, ArrowUpRight } from "../components/Icons";
 import PageHero from "../components/PageHero";
 import { useDocumentMeta } from "../hooks/useDocumentMeta";
@@ -14,7 +14,7 @@ export default function Contact() {
   useDocumentMeta({ title: "Contact", path: "/contact", description: `Reach the Bedan Information Technology Society by email at ${ORG.email}, or on Facebook and Instagram.` });
   return (
     <>
-      <PageHero eyebrow="Contact" title={<>Let&rsquo;s <em>talk.</em></>} lede="Whether you are a student, a faculty member or a partner, we would like to hear from you. Reach BITS through its official channels." />
+      <PageHero image={PHOTOS.audience.src} eyebrow="Contact" title={<>Let&rsquo;s <em>talk.</em></>} lede="Whether you are a student, a faculty member or a partner, we would like to hear from you. Reach BITS through its official channels." />
       <section className="s-section s-section--paper on-light" aria-label="Contact channels">
         <div className="s-container">
           <ul className="channels">
