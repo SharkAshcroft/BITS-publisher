@@ -7,7 +7,7 @@ import {
   type RecruitmentStatus,
 } from "../firebase";
 import { invalidatePublicContent, useRecruitment } from "../lib/content";
-import AdminNav from "./AdminNav";
+import AdminHeader from "./AdminHeader";
 import "./admin.css";
 
 const STATUS_HELP: Record<RecruitmentStatus, string> = {
@@ -48,21 +48,12 @@ export default function RecruitmentAdmin() {
 
   return (
     <div className="admin-root admin-page">
-      <header className="topbar">
-        <div className="brand">
-          <img src="/brand/bits-blue.png" alt="BITS logo" className="brand-mark-img" />
-          <div>
-            <div className="brand-name">BITS Content Studio</div>
-            <div className="brand-subtitle">Recruitment</div>
-          </div>
-        </div>
-        <AdminNav />
-      </header>
+      <AdminHeader title="Recruitment" />
       <main className="admin-body">
         {loaded.status === "loading" && <p className="admin-hint" role="status">Loading…</p>}
         {loaded.status === "error" && (
           <p className="admin-msg admin-msg--error" role="alert">
-            {loaded.error} <button type="button" className="admin-text-button" onClick={loaded.reload}>Retry</button>
+            {loaded.error} <button type="button" className="admin-link" onClick={loaded.reload}>Retry</button>
           </p>
         )}
         <form className="admin-card admin-form admin-form--wide" onSubmit={onSubmit}>
@@ -91,7 +82,7 @@ export default function RecruitmentAdmin() {
           </label>
           {message && <p className={`admin-msg admin-msg--${message.kind}`} role="alert">{message.text}</p>}
           <div className="admin-actions">
-            <button type="submit" className="primary-button" disabled={busy || loaded.status !== "ready"}>
+            <button type="submit" className="admin-btn admin-btn--primary" disabled={busy || loaded.status !== "ready"}>
               {busy ? "Saving…" : "Save"}
             </button>
           </div>

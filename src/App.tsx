@@ -11,6 +11,7 @@ import ArticleReader from "./site/pages/ArticleReader";
 import Join from "./site/pages/Join";
 import Contact from "./site/pages/Contact";
 import NotFound from "./site/pages/NotFound";
+import ArticlePreview from "./site/pages/ArticlePreview";
 
 // The admin area (editor, dashboard, auth) is code-split so public visitors never download it.
 const AdminGate = lazy(() => import("./admin/AdminGate"));
@@ -19,6 +20,9 @@ const Dashboard = lazy(() => import("./admin/Dashboard"));
 const EditorRoute = lazy(() => import("./admin/EditorRoute"));
 const EventsAdmin = lazy(() => import("./admin/EventsAdmin"));
 const RecruitmentAdmin = lazy(() => import("./admin/RecruitmentAdmin"));
+const TeamAdmin = lazy(() => import("./admin/TeamAdmin"));
+const PreviewShell = lazy(() => import("./admin/PreviewShell"));
+const SetupHelp = lazy(() => import("./admin/SetupHelp"));
 
 /** Keeps existing shared links of the form /?article=<id> working. */
 function LegacyArticleRedirect() {
@@ -47,16 +51,20 @@ export default function App() {
             <Route path="events" element={<Events />} />
             <Route path="news" element={<News />} />
             <Route path="news/:id" element={<ArticleReader />} />
+            <Route path="preview-article" element={<ArticlePreview />} />
             <Route path="join" element={<Join />} />
             <Route path="contact" element={<Contact />} />
             <Route path="*" element={<NotFound />} />
           </Route>
 
           <Route path="admin/login" element={<AdminLogin />} />
+          <Route path="admin/setup" element={<SetupHelp />} />
           <Route path="admin" element={<AdminGate />}>
             <Route index element={<Dashboard />} />
             <Route path="events" element={<EventsAdmin />} />
             <Route path="recruitment" element={<RecruitmentAdmin />} />
+            <Route path="team" element={<TeamAdmin />} />
+            <Route path="preview" element={<PreviewShell />} />
             <Route path="editor" element={<EditorRoute />} />
             <Route path="editor/:id" element={<EditorRoute />} />
           </Route>

@@ -25,9 +25,56 @@ Old shared links `/?article=<id>` redirect to `/news/<id>`. The host must serve 
    (uses `firestore.rules` and `storage.rules`).
 2. **Enable sign-in** in Firebase console → Authentication → Sign-in method: *Email/Password* and/or *Google*.
    Add your site's domain under Authentication → Settings → Authorized domains.
-3. **Create the first editor**: sign in once at `/admin/login`, copy the user ID shown on the "Not an authorized editor"
-   screen, then in Firestore create a document `admins/<that uid>` (any field, e.g. `role: "editor"`).
-   Add further editors the same way. Clients can never write to `admins`.
+3. **Create the first editor (once)**: sign in at `/admin/login` (Google works best), copy the user ID shown on the
+   access screen's technical details, or find it under Authentication → Users, then in Firestore create the document
+   `admins/<that uid>` with `email` and `name` text fields. Everyone after that is added inside the app (below).
+4. *(Optional)* **Email notifications** — see "Editor access" below.
+
+## Editor access (no more Firebase console)
+
+1. A new person opens `/admin/login` → **Request access**, or taps **Continue with Google**.
+2. Password accounts verify their email address through Firebase's emailed link (Google accounts are already verified).
+   The security rules refuse a request from an unverified address.
+3. They press **Send request**. Existing editors see it under **Team** (with a red badge on the tab).
+4. An editor presses **Approve** or **Decline**. Approval adds them as an editor in one step; the person's waiting
+   screen updates by itself.
+
+Editors can also be removed from the Team page (never yourself).
+
+**Email notifications — two options, pick one (both optional).** Without either, requests still appear on the Team
+page and the person is shown a ready-made email to send to the editors you list there.
+
+*Option A — EmailJS (free, no server, no Blaze plan, about 5 minutes).*
+1. Create a free account at emailjs.com → **Email Services** → add your Gmail (or other) → note the **Service ID**.
+2. **Email Templates** → create a template. *To Email* = `{{to_email}}`; Subject = `BITS content studio access request: {{requester_name}}`;
+   Content = `{{requester_name}} ({{requester_email}}) asked for editor access. Review it here: {{review_link}}`. Note the **Template ID**.
+3. **Account → API keys** → copy the **Public Key**. Under **Security** restrict allowed domains to your site (and localhost for development).
+4. Put the three values in `.env` (see `.env.example`), then rebuild/redeploy:
+   `VITE_EMAILJS_SERVICE_ID`, `VITE_EMAILJS_TEMPLATE_ID`, `VITE_EMAILJS_PUBLIC_KEY`.
+5. On the **Team** page, list who should be notified (defaults to the BITS contact email).
+
+*Option B — Cloud Function (needs the Firebase Blaze plan).* `functions/index.js` emails every editor and the requester.
+
+```
+cd functions && npm install && cd ..
+firebase functions:secrets:set SMTP_PASS        # e.g. a Gmail app password
+firebase deploy --only functions
+# when prompted: SITE_URL (your public URL), SMTP_USER (login / From address), SMTP_HOST (default smtp.gmail.com)
+```
+
+**Setup help.** Open `/admin/setup` in the app for the exact Firestore and Storage rules (with copy buttons), direct links to the
+right Firebase console pages, and a checklist for sign-in methods and authorized domains.
+
+**Images and Storage.** Uploads go to Firebase Storage (resized to WebP first). If Storage isn't available (not enabled, rules not
+published, or offline) the editor says why and embeds a small version of the image in the article instead, so you are never
+blocked; the embedded route fits a couple of images per article. Enable Storage for full-quality images.
+
+**Preview.** The editor's Preview button opens the article inside the real website layout (nav, hero, footer) in its own tab,
+with Desktop / Tablet / Mobile sizes, and it updates live while you type. Nothing is published.
+
+**Google sign-in closes straight away or says "Sign-in failed"?** The sign-in page now shows the exact Firebase error
+code. The usual cause is an unauthorised domain: add the address you are browsing (for example `127.0.0.1`, or your live
+domain) under Authentication → Settings → Authorized domains, and make sure Google is enabled under Sign-in method.
 
 Public visitors can read **published** articles, events and recruitment settings only. Drafts, writes and uploads
 require an editor, enforced by the rules (not just hidden in the UI).

@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { getArticle, type ArticleData } from "../../firebase";
-import { formatDate, getArticleDate, getCover, getExcerpt } from "../../lib/articles";
+import { getArticleDate, getCover, getExcerpt } from "../../lib/articles";
 import { usePublishedArticles } from "../../lib/content";
-import ArticleBody, { type ArticleSnapshot } from "../components/ArticleBody";
+import { type ArticleSnapshot } from "../components/ArticleBody";
+import ArticleView from "../components/ArticleView";
 import ArticleCard from "../components/ArticleCard";
 import { ArrowRight } from "../components/Icons";
 import { ErrorState, Loading } from "../components/StateViews";
@@ -87,54 +88,43 @@ export default function ArticleReader() {
   const others = related.status === "ready" ? related.data.filter((a) => a.id !== id).slice(0, 3) : [];
 
   return (
-    <>
-      <header className="reader-hero on-dark">
-        <div className="s-container reader-hero__inner">
-          <Link to="/news" className="reader-back">← All news</Link>
-          <p className="reader-meta">
-            <span className="s-tag">{load.article.category || "News"}</span>
-            {date && <time dateTime={date.toISOString()}>{formatDate(date)}</time>}
-            {load.article.author && <span>By {load.article.author}</span>}
-          </p>
-          <h1 className="s-display reader-title">{load.article.title}</h1>
-          {load.article.description && <p className="s-lede">{load.article.description}</p>}
-        </div>
-      </header>
-
-      <div className="reader-wrap on-light">
-        <div className="s-container reader-grid">
-          <article className="reader-card">
-            {cover && <img className="reader-cover" src={cover} alt="" decoding="async" />}
-            <ArticleBody snapshot={load.article.editorState as ArticleSnapshot} />
-          </article>
-          <aside className="reader-aside" aria-label="Share">
-            <p className="s-eyebrow">Share</p>
-            <button type="button" className="s-btn s-btn--ghost" onClick={() => void copy()}>
-              {copied ? "Link copied" : "Copy link"}
-            </button>
-            <a
-              className="s-btn s-btn--ghost"
-              href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}`}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Share on Facebook<span className="s-visually-hidden"> (opens in a new tab)</span>
-            </a>
-          </aside>
-        </div>
-      </div>
-
-      {others.length > 0 && (
-        <section className="s-section s-section--paper2 on-light" aria-labelledby="more-title">
-          <div className="s-container">
-            <div className="s-section-head">
-              <p className="s-eyebrow">Keep reading</p>
-              <h2 id="more-title" className="s-display">More from BITS</h2>
+    <ArticleView
+      title={load.article.title}
+      category={load.article.category}
+      author={load.article.author}
+      description={load.article.description}
+      date={date}
+      cover={cover}
+      snapshot={load.article.editorState as ArticleSnapshot}
+      aside={
+        <aside className="reader-aside" aria-label="Share">
+          <p className="s-eyebrow">Share</p>
+          <button type="button" className="s-btn s-btn--ghost" onClick={() => void copy()}>
+            {copied ? "Link copied" : "Copy link"}
+          </button>
+          <a
+            className="s-btn s-btn--ghost"
+            href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}`}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Share on Facebook<span className="s-visually-hidden"> (opens in a new tab)</span>
+          </a>
+        </aside>
+      }
+      after={
+        others.length > 0 ? (
+          <section className="s-section s-section--paper2 on-light" aria-labelledby="more-title">
+            <div className="s-container">
+              <div className="s-section-head">
+                <p className="s-eyebrow">Keep reading</p>
+                <h2 id="more-title" className="s-display">More from BITS</h2>
+              </div>
+              <div className="s-grid-3">{others.map((a) => <ArticleCard key={a.id} article={a} />)}</div>
             </div>
-            <div className="s-grid-3">{others.map((a) => <ArticleCard key={a.id} article={a} />)}</div>
-          </div>
-        </section>
-      )}
-    </>
+          </section>
+        ) : null
+      }
+    />
   );
 }

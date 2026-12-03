@@ -7,7 +7,8 @@ import {
   type ArticleMeta,
 } from "../firebase";
 import { invalidatePublicContent } from "../lib/content";
-import AdminNav from "./AdminNav";
+import AdminHeader from "./AdminHeader";
+import { timeAgo } from "../lib/articles";
 import "./Dashboard.css";
 
 const CATEGORY_COLORS: Record<string, string> = {
@@ -18,20 +19,12 @@ const CATEGORY_COLORS: Record<string, string> = {
   Features: "#f2b5cc",
 };
 
-function timeAgo(ts: { seconds: number } | null): string {
-  if (!ts) return "—";
-  const diff = Date.now() / 1000 - ts.seconds;
-  if (diff < 60) return "just now";
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-  return `${Math.floor(diff / 86400)}d ago`;
-}
-
 export default function Dashboard() {
   const navigate = useNavigate();
   const onCreateNew = () => navigate("/admin/editor");
   const onEdit = (id: string) => navigate(`/admin/editor/${id}`);
-  const onView = (id: string) => navigate(`/news/${id}`);
+  // Published articles open the live page; drafts have no public page, so they open in the editor.
+  const onView = (article: ArticleMeta) => navigate(article.status === "published" ? `/news/${article.id}` : `/admin/editor/${article.id}`);
 
   const [articles, setArticles] = useState<ArticleMeta[]>([]);
   const [loading, setLoading] = useState(true);
@@ -109,23 +102,10 @@ export default function Dashboard() {
   return (
     <div className="dashboard admin-root">
       {/* ── Top bar ─────────────────────────────────────── */}
-      <header className="topbar">
-        <div className="brand">
-          <img src="/brand/bits-blue.png" alt="BITS logo" className="brand-mark-img" />
-          <div>
-            <div className="brand-name">BITS Content Studio</div>
-            <div className="brand-subtitle">Articles</div>
-          </div>
-        </div>
-
-        <AdminNav />
-
-        <div className="topbar-actions">
-          <button className="primary-button" onClick={onCreateNew}>
-            + New Article
-          </button>
-        </div>
-      </header>
+      <AdminHeader
+        title="Articles"
+        actions={<button type="button" className="admin-btn admin-btn--primary admin-btn--sm" onClick={onCreateNew}>+ New Article</button>}
+      />
 
       <div className="dashboard-body">
         {/* ── Stats row ──────────────────────────────────── */}
@@ -196,7 +176,7 @@ export default function Dashboard() {
                 <div className="empty-icon">⊘</div>
                 <p>No articles match your search.</p>
                 <button
-                  className="secondary-button"
+                  className="admin-btn admin-btn--secondary"
                   onClick={() => { setSearch(""); setFilterStatus("all"); }}
                 >
                   Clear filters
@@ -206,7 +186,7 @@ export default function Dashboard() {
               <>
                 <div className="empty-icon">✎</div>
                 <p>No articles yet. Create your first one.</p>
-                <button className="primary-button" onClick={onCreateNew}>
+                <button className="admin-btn admin-btn--primary" onClick={onCreateNew}>
                   + New Article
                 </button>
               </>
@@ -270,7 +250,7 @@ export default function Dashboard() {
                     <button
                       className="row-action-btn view"
                       title="View published article"
-                      onClick={() => onView(article.id)}
+                      onClick={() => onView(article)}
                     >
                       ↗
                     </button>

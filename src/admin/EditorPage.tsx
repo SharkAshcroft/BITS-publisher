@@ -7,10 +7,14 @@ import {
   getArticle,
   getFirebaseErrorMessage,
   uploadImageToStorage,
+  isStorageUnavailable,
   serverTimestamp,
 } from "../firebase";
-import { sanitizeHtml, safeUrl } from "../lib/sanitize";
-import { findCoverImage } from "../lib/articles";
+import { sanitizeHtml, safeUrl, htmlToText } from "../lib/sanitize";
+import { findCoverImage, tsToDate } from "../lib/articles";
+import { invalidatePublicContent } from "../lib/content";
+import { fontStack } from "../lib/fonts";
+import { writePreview } from "../lib/preview";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -49,7 +53,6 @@ type ArticleElement = {
 };
 
 type PanelTab = "design" | "background" | "layout" | "article";
-type PreviewMode = "desktop" | "tablet" | "mobile";
 
 type EditorSnapshot = {
   elements: ArticleElement[];
@@ -147,6 +150,89 @@ const makeImageSlot = (label: string) =>
 
 type TemplateKind = "event" | "newsletter" | "announcement";
 
+type HistoryEntry = { snap: EditorSnapshot; meta: ArticleMeta };
+type Notice = { kind: "success" | "error" | "info"; text: string; href?: string; hrefLabel?: string };
+type LocalDraft = { savedAt: string; payload: EditorSnapshot; meta?: ArticleMeta; title?: string };
+
+const DEFAULT_TITLE = "Untitled Article";
+const nowMs = () => Date.now();
+
+/**
+ * React 19 re-writes innerHTML whenever it receives a NEW dangerouslySetInnerHTML object, even with identical
+ * text. For contentEditable blocks that wiped what the author was typing on any re-render (and ate their first
+ * characters). Returning the same object for the same content makes React leave the live DOM alone.
+ */
+const htmlCache = new Map<string, { __html: string }>();
+function cachedHtml(content: string): { __html: string } {
+  let hit = htmlCache.get(content);
+  if (!hit) {
+    if (htmlCache.size > 600) htmlCache.clear();
+    hit = { __html: sanitizeHtml(content) };
+    htmlCache.set(content, hit);
+  }
+  return hit;
+}
+const tsToMs = (ts: Parameters<typeof tsToDate>[0]) => tsToDate(ts)?.getTime() ?? 0;
+const draftKey = (id: string | null) => (id ? `bits-publisher-draft-${id}` : "bits-publisher-draft");
+const PLACEHOLDER_TEXTS = ["Start writing your article here...", "New Heading", "Add an important quote here..."];
+const PLACEHOLDER_ALTS = ["Image Placeholder", "Gallery Placeholder", "Event photo", "Story photo"];
+const escapeHtml = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/**
+ * Shrinks big photos before upload (max 2200px, WebP). Phone photos are often 5-10 MB; this keeps the
+ * public pages fast and stays under the 10 MB storage limit. GIF/SVG are uploaded untouched.
+ */
+/**
+ * Fallback when Firebase Storage is unavailable: shrink the photo hard (<= ~220 KB) and embed it in the article
+ * as a data URL. Firestore documents are limited to 1 MiB, so this only suits a couple of images per article.
+ */
+async function makeInlineImage(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  try {
+    for (const [edge, quality] of [[1400, 0.8], [1400, 0.65], [1100, 0.6], [900, 0.55], [700, 0.5]] as const) {
+      const scale = Math.min(1, edge / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/webp", quality));
+      if (blob && blob.size <= 220 * 1024) {
+        return await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(blob);
+        });
+      }
+    }
+    throw new Error("That image is too detailed to embed. Choose a smaller image, or set up Firebase Storage (open /admin/setup).");
+  } finally {
+    bitmap.close();
+  }
+}
+
+async function prepareImage(file: File, maxEdge = 2200): Promise<File> {
+  if (/^image\/(gif|svg)/.test(file.type)) return file;
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
+    if (scale === 1 && file.size < 1.5 * 1024 * 1024) {
+      bitmap.close();
+      return file;
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/webp", 0.86));
+    if (!blob || blob.size >= file.size) return file;
+    return new File([blob], `${file.name.replace(/\.[^.]+$/, "")}.webp`, { type: "image/webp" });
+  } catch {
+    return file;
+  }
+}
+
 const ZOOM_STEPS = [50, 67, 80, 90, 100, 110, 125, 150];
 
 function baseElement(type: ArticleElement["type"], content: string, extra: Partial<ArticleElement> = {}): ArticleElement {
@@ -232,8 +318,8 @@ export default function EditorPage() {
 
   // ── Editor state ───────────────────────────────────
   const [activeTab, setActiveTab] = useState<PanelTab>("design");
-  const [previewOpen, setPreviewOpen] = useState(false);
-  const [previewMode, setPreviewMode] = useState<PreviewMode>("desktop");
+  const previewOpened = useRef(false);
+  const previewTimer = useRef<number | null>(null);
   const [background, setBackground] = useState("#edf7fb");
   const [pageBackground, setPageBackground] = useState("#ffffff");
   const [pageBackgroundImage, setPageBackgroundImage] = useState("");
@@ -255,13 +341,46 @@ export default function EditorPage() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [zoomIndex, setZoomIndex] = useState(ZOOM_STEPS.indexOf(100));
   const [loadingArticle, setLoadingArticle] = useState(Boolean(routeId));
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const storageDownRef = useRef(false);
+  const [historyCounts, setHistoryCounts] = useState({ past: 0, future: 0 });
+  const [restoreOffer, setRestoreOffer] = useState<LocalDraft | null>(null);
 
   const dragFromHandle = useRef(false);
-  const historyRef = useRef<EditorSnapshot[]>([]);
-  const historyIndexRef = useRef(-1);
+  const pastRef = useRef<HistoryEntry[]>([]);
+  const futureRef = useRef<HistoryEntry[]>([]);
+  const lastHistoryKey = useRef<{ key: string; time: number } | null>(null);
   const richTextDraftRef = useRef<Record<number, string>>({});
+  const latestRef = useRef<HistoryEntry | null>(null);
+  const dirtyVersion = useRef(0);
+  const savingRef = useRef(false);
+  const idPromiseRef = useRef<Promise<string> | null>(null);
+  const loadedUpdatedMs = useRef(0);
 
   const selectedArticleElement = elements.find((element) => element.id === selectedElement) ?? null;
+
+  // ── Local draft restore offer ──────────────────────
+  const offerRestore = (id: string | null, loaded: EditorSnapshot | null, loadedTitle?: string) => {
+    try {
+      const raw = localStorage.getItem(draftKey(id));
+      if (!raw) return;
+      const local = JSON.parse(raw) as LocalDraft;
+      if (!local?.payload?.elements) return;
+      const savedMs = Date.parse(local.savedAt);
+      const sameAsLoaded = loaded
+        ? JSON.stringify(local.payload.elements) === JSON.stringify(loaded.elements) && (local.title ?? loadedTitle) === loadedTitle
+        : JSON.stringify(local.payload.elements) === JSON.stringify(defaultElements());
+      if (sameAsLoaded) return;
+      // For an existing article, only offer a local copy that is newer than what the server has.
+      if (id && Number.isFinite(savedMs) && loadedUpdatedMs.current && savedMs <= loadedUpdatedMs.current) return;
+      setRestoreOffer(local);
+    } catch {
+      // Ignore unreadable local drafts.
+    }
+  };
+
 
   // ── Load article from Firebase ─────────────────────
   const loadArticle = async (id: string) => {
@@ -288,9 +407,14 @@ export default function EditorPage() {
         description: data.description ?? "",
         status: data.status ?? "draft",
       });
-      historyRef.current = [];
-      historyIndexRef.current = -1;
+      pastRef.current = [];
+      futureRef.current = [];
+      richTextDraftRef.current = {};
+      setHistoryCounts({ past: 0, future: 0 });
+      setSelectedElement(snap?.elements?.[0]?.id ?? null);
+      loadedUpdatedMs.current = tsToMs(data.updatedAt);
       setSaveStatus("saved");
+      offerRestore(id, snap ?? null, data.title);
     } catch (error) {
       setSaveError(getFirebaseErrorMessage(error, "Failed to load article."));
     } finally {
@@ -302,110 +426,312 @@ export default function EditorPage() {
     // loadArticle only sets state after awaiting Firestore; the rule cannot see through the helper.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (routeId) void loadArticle(routeId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routeId]);
 
   // ── Navigation ─────────────────────────────────────
-  const goToDashboard = () => navigate("/admin");
-  const openArticlePage = (id: string) => navigate(`/news/${id}`);
+  const goToDashboard = () => {
+    if (saveStatus !== "saved" && !window.confirm("You have unsaved changes. Leave without saving? (A local copy is kept on this device.)")) return;
+    navigate("/admin");
+  };
 
-  // ── History ────────────────────────────────────────
+  // ── Snapshots, history, dirty tracking ─────────────
   const captureSnapshot = (): EditorSnapshot => ({
     elements, articleTitle, background, pageBackground,
     pageBackgroundImage, pageWidth, pageShadow, pageRadius,
   });
 
-  const applySnapshot = (snapshot: EditorSnapshot) => {
-    setElements(snapshot.elements);
-    setArticleTitle(snapshot.articleTitle);
-    setBackground(snapshot.background);
-    setPageBackground(snapshot.pageBackground);
-    setPageBackgroundImage(snapshot.pageBackgroundImage ?? "");
-    setPageWidth(snapshot.pageWidth);
-    setPageShadow(snapshot.pageShadow);
-    setPageRadius(snapshot.pageRadius);
+  // Always points at the state of the latest render, so handlers and timers never read stale values.
+  useEffect(() => {
+    latestRef.current = { snap: captureSnapshot(), meta: articleMeta };
+  });
+
+  /** Text typed into a rich-text block is only committed on blur; this overlays any uncommitted text. */
+  const mergeDrafts = (snap: EditorSnapshot): EditorSnapshot => {
+    const drafts = richTextDraftRef.current;
+    if (!Object.keys(drafts).length) return snap;
+    return { ...snap, elements: snap.elements.map((el) => (drafts[el.id] !== undefined ? { ...el, content: drafts[el.id] } : el)) };
   };
 
-  const saveDraftLocally = (payload: EditorSnapshot | null, id?: string | null) => {
-    try {
-      const key = id ? `bits-publisher-draft-${id}` : "bits-publisher-draft";
-      const serialized = JSON.stringify({
-        savedAt: new Date().toISOString(),
-        payload,
-      });
-      localStorage.setItem(key, serialized);
-    } catch {
-      // Ignore local persistence failures.
+  const plainTitleFrom = (snap: EditorSnapshot): string => {
+    const titleEl = snap.elements.find((el) => el.type === "title");
+    const fromElement = titleEl ? htmlToText(titleEl.content) : "";
+    return fromElement || htmlToText(snap.articleTitle) || "";
+  };
+
+  const markDirty = () => {
+    dirtyVersion.current += 1;
+    setSaveStatus((s) => (s === "saving" ? s : "unsaved"));
+  };
+
+  const syncHistoryCounts = () => setHistoryCounts({ past: pastRef.current.length, future: futureRef.current.length });
+
+  /**
+   * Call BEFORE changing state. Saves the pre-change state so Undo returns to it.
+   * Calls with the same `key` within 0.9 s (typing, dragging a slider) collapse into one undo step.
+   */
+  const recordHistory = (key?: string) => {
+    const latest = latestRef.current;
+    if (!latest) return;
+    const now = nowMs();
+    const last = lastHistoryKey.current;
+    const coalesce = Boolean(key && last && last.key === key && now - last.time < 900);
+    lastHistoryKey.current = key ? { key, time: now } : null;
+    if (!coalesce) {
+      pastRef.current.push({ snap: mergeDrafts(latest.snap), meta: latest.meta });
+      if (pastRef.current.length > 100) pastRef.current.shift();
     }
+    futureRef.current = [];
+    syncHistoryCounts();
+    markDirty();
   };
 
-  // ── Image helpers ──
-  // Images are now uploaded to Firebase Storage. URLs are stored directly in
-  // Firestore as plain https:// strings, so they are visible to everyone.
-
-  const recordHistory = () => {
-    const snapshot = captureSnapshot();
-    const nextHistory = historyRef.current.slice(0, historyIndexRef.current + 1);
-    nextHistory.push(snapshot);
-    historyRef.current = nextHistory;
-    historyIndexRef.current = nextHistory.length - 1;
-    setSaveStatus("unsaved");
+  const applyEntry = (entry: HistoryEntry) => {
+    richTextDraftRef.current = {};
+    const snap = entry.snap;
+    setElements(snap.elements);
+    setArticleTitle(snap.articleTitle);
+    setBackground(snap.background);
+    setPageBackground(snap.pageBackground);
+    setPageBackgroundImage(snap.pageBackgroundImage ?? "");
+    setPageWidth(snap.pageWidth);
+    setPageShadow(snap.pageShadow);
+    setPageRadius(snap.pageRadius);
+    setArticleMeta(entry.meta);
+    lastHistoryKey.current = null;
+    markDirty();
   };
 
   const undo = () => {
-    if (historyIndexRef.current > 0) {
-      historyIndexRef.current -= 1;
-      applySnapshot(historyRef.current[historyIndexRef.current]);
-    }
+    const previous = pastRef.current.pop();
+    const latest = latestRef.current;
+    if (!previous || !latest) return;
+    futureRef.current.push({ snap: mergeDrafts(latest.snap), meta: latest.meta });
+    applyEntry(previous);
+    syncHistoryCounts();
   };
 
   const redo = () => {
-    if (historyIndexRef.current < historyRef.current.length - 1) {
-      historyIndexRef.current += 1;
-      applySnapshot(historyRef.current[historyIndexRef.current]);
+    const next = futureRef.current.pop();
+    const latest = latestRef.current;
+    if (!next || !latest) return;
+    pastRef.current.push({ snap: mergeDrafts(latest.snap), meta: latest.meta });
+    applyEntry(next);
+    syncHistoryCounts();
+  };
+
+  const editPage = (key: string, change: () => void) => {
+    recordHistory(`page-${key}`);
+    change();
+  };
+  const editMeta = (patch: Partial<ArticleMeta>) => {
+    recordHistory(`meta-${Object.keys(patch)[0]}`);
+    setArticleMeta((m) => ({ ...m, ...patch }));
+  };
+
+  /** Sends the current article (including unsaved edits) to the website preview. */
+  const pushPreview = () => {
+    const latest = latestRef.current;
+    if (!latest) return;
+    const snap = mergeDrafts(latest.snap);
+    writePreview({
+      title: plainTitleFrom(snap) || DEFAULT_TITLE,
+      category: latest.meta.category,
+      author: latest.meta.author,
+      description: latest.meta.description,
+      editorState: snap,
+      updatedAt: nowMs(),
+    });
+  };
+
+  /** Opens the preview inside the real website layout in its own tab; it stays in sync while you keep editing. */
+  const openPreview = () => {
+    pushPreview();
+    previewOpened.current = true;
+    window.open("/admin/preview", "bits-article-preview");
+  };
+
+  /** Debounced push, used while typing (text in a block is held outside React state until you leave it). */
+  const schedulePreview = () => {
+    if (!previewOpened.current) return;
+    if (previewTimer.current) window.clearTimeout(previewTimer.current);
+    previewTimer.current = window.setTimeout(pushPreview, 350);
+  };
+
+  // Keep an open preview live (cheap: one localStorage write, debounced).
+  useEffect(() => {
+    if (!previewOpened.current) return;
+    const timer = window.setTimeout(pushPreview, 500);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [elements, articleTitle, background, pageBackground, pageBackgroundImage, pageWidth, pageShadow, pageRadius, articleMeta]);
+
+  // ── Local autosave + restore (crash / closed-tab / failed-save safety net) ──
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (!routeId) offerRestore(null, null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (saveStatus === "saved" || loadingArticle) return;
+    const timer = window.setTimeout(() => {
+      const latest = latestRef.current;
+      if (!latest) return;
+      try {
+        const payload: LocalDraft = { savedAt: new Date().toISOString(), payload: mergeDrafts(latest.snap), meta: latest.meta, title: latest.snap.articleTitle };
+        localStorage.setItem(draftKey(editingId), JSON.stringify(payload));
+      } catch {
+        // Local storage may be full or disabled; nothing else to do.
+      }
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [elements, articleTitle, background, pageBackground, pageBackgroundImage, pageWidth, pageShadow, pageRadius, articleMeta, saveStatus, editingId, loadingArticle]);
+
+  const restoreLocalDraft = () => {
+    if (!restoreOffer) return;
+    recordHistory();
+    applyEntry({ snap: restoreOffer.payload, meta: restoreOffer.meta ?? articleMeta });
+    setSelectedElement(restoreOffer.payload.elements[0]?.id ?? null);
+    setRestoreOffer(null);
+  };
+  const discardLocalDraft = () => {
+    try {
+      localStorage.removeItem(draftKey(editingId));
+    } catch {
+      // ignore
     }
+    setRestoreOffer(null);
+  };
+
+  // Warn before closing the tab with unsaved work.
+  useEffect(() => {
+    if (saveStatus === "saved") return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [saveStatus]);
+
+  // Sample text that ships in the templates; publishing it unedited is almost always a mistake.
+  const templatePlaceholders = (() => {
+    const texts = new Set<string>(PLACEHOLDER_TEXTS);
+    const titles = new Set<string>([DEFAULT_TITLE]);
+    (["event", "newsletter", "announcement"] as TemplateKind[]).forEach((kind) => {
+      const t = buildTemplate(kind);
+      titles.add(t.title);
+      t.elements.forEach((el) => {
+        if (el.type === "title") return;
+        const plain = htmlToText(el.content);
+        if (plain && ["text", "heading", "quote"].includes(el.type)) texts.add(plain);
+        (el.columnContents ?? []).forEach((c) => texts.add(c));
+      });
+    });
+    return { texts, titles };
+  })();
+
+  // ── Validation before publishing ───────────────────
+  const checkPublish = (snap: EditorSnapshot, meta: ArticleMeta, title: string) => {
+    const errors: string[] = [];
+    const warnings: string[] = [];
+    if (!title.trim() || templatePlaceholders.titles.has(title.trim())) errors.push("Give the article a real title (Article tab, or edit the title at the top).");
+    const hasContent = snap.elements.some((el) => {
+      if (el.type === "text" || el.type === "heading" || el.type === "quote") return htmlToText(el.content).length > 0 && !PLACEHOLDER_TEXTS.includes(htmlToText(el.content));
+      if (el.type === "image") return Boolean(el.imageUrl);
+      if (el.type === "gallery") return (el.galleryImages ?? []).length > 0;
+      return false;
+    });
+    if (!hasContent) errors.push("Add some content: at least a paragraph or an image.");
+    if (!meta.description.trim()) warnings.push("No description. The first paragraph will be used as the summary on the News page.");
+    if (!findCoverImage(snap)) warnings.push("No image in the article, so it will have no thumbnail on the News page.");
+    const leftovers = snap.elements.filter((el) => ["text", "heading", "quote"].includes(el.type) && templatePlaceholders.texts.has(htmlToText(el.content))).length;
+    if (leftovers) warnings.push(`${leftovers} block${leftovers > 1 ? "s still contain" : " still contains"} placeholder text (such as “New Heading”). Edit or delete ${leftovers > 1 ? "them" : "it"}.`);
+    const emptyImages = snap.elements.filter((el) => el.type === "image" && !el.imageUrl).length;
+    if (emptyImages) warnings.push(`${emptyImages} empty image block${emptyImages > 1 ? "s" : ""} will not be shown on the public page.`);
+    const noAlt = snap.elements.filter((el) => el.type === "image" && el.imageUrl && PLACEHOLDER_ALTS.includes(el.content)).length;
+    if (noAlt) warnings.push(`${noAlt} image${noAlt > 1 ? "s have" : " has"} no alt text (describe it for screen-reader users in the image settings).`);
+    const badLinks = snap.elements.filter((el) => el.type === "button" && (!el.link || el.link.trim() === "#")).length;
+    if (badLinks) warnings.push(`${badLinks} button${badLinks > 1 ? "s have" : " has"} no link set.`);
+    return { errors, warnings };
   };
 
   // ── Save ───────────────────────────────────────────
-  const handleSave = async (publish = false) => {
+  const handleSave = async (publish = false, unpublish = false) => {
+    if (savingRef.current) return;
+    const latest = latestRef.current;
+    if (!latest) return;
+    setNotice(null);
+
+    // Include any text that has been typed but not yet committed (the cursor may still be in the field).
+    const snap = mergeDrafts(latest.snap);
+    const meta = latest.meta;
+    const cleanTitle = plainTitleFrom(snap) || DEFAULT_TITLE;
+    const wasPublished = meta.status === "published";
+    const willPublish = unpublish ? false : publish || wasPublished;
+
+    if (publish && !wasPublished) {
+      const { errors, warnings } = checkPublish(snap, meta, cleanTitle);
+      if (errors.length) {
+        setNotice({ kind: "error", text: `Can’t publish yet: ${errors.join(" ")}` });
+        return;
+      }
+      if (warnings.length && !window.confirm(`Publish anyway?\n\n• ${warnings.join("\n• ")}`)) return;
+    }
+
+    savingRef.current = true;
+    const version = dirtyVersion.current;
     setSaveStatus("saving");
     setSaveError(null);
-    const editorState = captureSnapshot();
-    // Images are already Storage URLs — safe to write to Firestore as-is
-    const willBePublished = publish || articleMeta.status === "published";
+    richTextDraftRef.current = {};
+    setElements(snap.elements);
+    if (cleanTitle !== articleTitle) setArticleTitle(cleanTitle);
+
+    const editorState = { ...snap, articleTitle: cleanTitle };
     const payload = {
-      title: articleTitle,
-      ...articleMeta,
-      status: willBePublished ? ("published" as const) : ("draft" as const),
-      coverImage: findCoverImage(editorState) ?? "",
-      ...(publish && articleMeta.status !== "published" ? { publishedAt: serverTimestamp() } : {}),
+      title: cleanTitle,
+      category: meta.category,
+      author: meta.author,
+      description: meta.description,
+      status: willPublish ? ("published" as const) : ("draft" as const),
+      coverImage: ((c) => (c && !c.startsWith("data:") ? c : ""))(findCoverImage(editorState)),
+      ...(willPublish && !wasPublished ? { publishedAt: serverTimestamp() } : {}),
       editorState,
     };
 
     try {
       let savedId = editingId;
-      if (editingId) {
-        await saveArticle(editingId, payload);
+      if (savedId) {
+        await saveArticle(savedId, payload);
       } else {
-        const newId = await createArticle(payload);
-        setEditingId(newId);
-        savedId = newId;
-        window.history.replaceState(null, "", `/admin/editor/${newId}`);
+        savedId = await createArticle(payload);
+        setEditingId(savedId);
+        window.history.replaceState(null, "", `/admin/editor/${savedId}`);
       }
-      if (publish) {
-        setArticleMeta((m) => ({ ...m, status: "published" }));
+      invalidatePublicContent();
+      setArticleMeta((m) => ({ ...m, status: payload.status }));
+      try {
+        localStorage.removeItem(draftKey(savedId));
+        localStorage.removeItem(draftKey(null));
+      } catch {
+        // ignore
       }
-      saveDraftLocally(editorState, savedId);
-      setSaveStatus("saved");
-      // Navigate to the live article page immediately after publishing
-      if (publish && savedId) {
-        openArticlePage(savedId);
-        return;
+      // Edits made while the save was in flight are not saved yet.
+      setSaveStatus(dirtyVersion.current === version ? "saved" : "unsaved");
+      if (publish && !wasPublished) {
+        setNotice({ kind: "success", text: "Published! It’s now live on the News page.", href: `/news/${savedId}`, hrefLabel: "View article" });
+      } else if (unpublish) {
+        setNotice({ kind: "info", text: "Moved back to drafts. It is no longer visible to the public." });
+      } else if (willPublish) {
+        setNotice({ kind: "success", text: "Changes saved and live.", href: `/news/${savedId}`, hrefLabel: "View article" });
       }
     } catch (error) {
       console.error("Firebase save failed", error);
-      saveDraftLocally(editorState, editingId);
       setSaveStatus("error");
-      setSaveError(`${getFirebaseErrorMessage(error, "Firebase save failed.")} Your draft was stored locally instead.`);
+      setSaveError(`${getFirebaseErrorMessage(error, "Firebase save failed.")} A copy is kept on this device and will be offered next time you open this article.`);
+    } finally {
+      savingRef.current = false;
     }
   };
 
@@ -414,6 +740,7 @@ export default function EditorPage() {
     const hasWork = elements.length > 2 || elements.some((el) => el.type !== "title" && el.type !== "text");
     if (hasWork && !window.confirm("Replace the current article content with this template? You can undo with Ctrl+Z.")) return;
     recordHistory();
+    richTextDraftRef.current = {};
     const template = buildTemplate(kind);
     setElements(template.elements);
     setArticleTitle(template.title);
@@ -458,23 +785,20 @@ export default function EditorPage() {
     setSelectedElement(newElement.id);
   };
 
+  /** From the Article-tab title field: plain text, mirrored into the title element. */
   const updateTitleContent = (value: string) => {
+    recordHistory("title");
     setArticleTitle(value);
-    setElements((current) => current.map((element) =>
-      element.type === "title" ? { ...element, content: value } : element
-    ));
+    setElements((current) => current.map((element) => (element.type === "title" ? { ...element, content: escapeHtml(value) } : element)));
   };
 
   const updateElementContent = (id: number, value: string) => {
-    recordHistory();
-    setElements((current) => {
-      const next = current.map((element) =>
-        element.id === id ? { ...element, content: value } : element
-      );
-      const targetElement = next.find((element) => element.id === id);
-      if (targetElement?.type === "title") updateTitleContent(value);
-      return next;
-    });
+    recordHistory(`content-${id}`);
+    delete richTextDraftRef.current[id];
+    const target = elements.find((element) => element.id === id);
+    setElements((current) => current.map((element) => (element.id === id ? { ...element, content: value } : element)));
+    // The article title is plain text; the title block may hold formatting.
+    if (target?.type === "title") setArticleTitle(htmlToText(value));
   };
 
   const isRichTextElement = (type: ArticleElement["type"]) =>
@@ -491,7 +815,7 @@ export default function EditorPage() {
 
   const updateElementStyle = (property: keyof ArticleElement, value: ArticleElement[keyof ArticleElement]) => {
     if (selectedElement === null) return;
-    recordHistory();
+    recordHistory(`style-${selectedElement}-${String(property)}`);
     setElements((current) =>
       current.map((element) => element.id === selectedElement ? { ...element, [property]: value } : element)
     );
@@ -501,6 +825,27 @@ export default function EditorPage() {
     recordHistory();
     setElements((current) => current.filter((element) => element.id !== id));
     if (selectedElement === id) setSelectedElement(null);
+  };
+
+  const moveElement = (id: number, direction: -1 | 1) => {
+    const index = elements.findIndex((element) => element.id === id);
+    const target = index + direction;
+    if (index === -1 || target < 0 || target >= elements.length) return;
+    recordHistory();
+    setElements((current) => {
+      const next = [...current];
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  };
+
+  const duplicateElement = (id: number) => {
+    const index = elements.findIndex((element) => element.id === id);
+    if (index === -1 || elements[index].type === "title") return;
+    recordHistory();
+    const copy: ArticleElement = { ...elements[index], id: makeElementId() };
+    setElements((current) => [...current.slice(0, index + 1), copy, ...current.slice(index + 1)]);
+    setSelectedElement(copy.id);
   };
 
   const reorderElements = (draggedId: number, targetId: number) => {
@@ -543,21 +888,34 @@ export default function EditorPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draggedElement, dragOverElement]);
 
+  // The shortcut listener is registered once, so it must call the CURRENT save/undo/redo (they close over state such as the article id).
+  const actionsRef = useRef({ save: () => handleSave(), undo, redo });
+  useEffect(() => {
+    actionsRef.current = { save: () => handleSave(), undo, redo };
+  });
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+      const mod = event.ctrlKey || event.metaKey;
+      if (!mod) return;
+      const key = event.key.toLowerCase();
+      const el = event.target as HTMLElement | null;
+      const inField = Boolean(el && (el.isContentEditable || el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT"));
+      if (key === "s") {
         event.preventDefault();
-        if (event.shiftKey) redo(); else undo();
-      }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        void actionsRef.current.save();
+      } else if (key === "z" && !inField) {
+        // Inside a text field the browser's own undo handles typing; elsewhere use the editor history.
         event.preventDefault();
-        handleSave();
+        if (event.shiftKey) actionsRef.current.redo(); else actionsRef.current.undo();
+      } else if (key === "y" && !inField) {
+        event.preventDefault();
+        actionsRef.current.redo();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [elements, articleTitle, background, pageBackground, pageBackgroundImage, pageWidth, pageShadow, pageRadius, articleMeta, editingId]);
+  }, []);
 
   // ── File upload helpers ────────────────────────────
   // Images are uploaded straight to Firebase Storage and their permanent
@@ -566,71 +924,105 @@ export default function EditorPage() {
   /** Returns a stable slot name used as the Storage object path segment. */
   const imageSlot = makeImageSlot;
 
-  /** Guaranteed article ID — creates an empty draft in Firestore if needed. */
-  const ensureArticleId = async (): Promise<string> => {
-    if (editingId) return editingId;
-    const newId = await createArticle({
-      title: articleTitle,
-      ...articleMeta,
-      editorState: {},
-    });
-    setEditingId(newId);
-    return newId;
+  /**
+   * Guaranteed article ID. Creates a real draft (with the current content) the first time an image is
+   * uploaded. Concurrent uploads share one creation so no duplicate drafts are made.
+   */
+  const ensureArticleId = (): Promise<string> => {
+    if (editingId) return Promise.resolve(editingId);
+    if (!idPromiseRef.current) {
+      const latest = latestRef.current;
+      const snap = latest ? mergeDrafts(latest.snap) : undefined;
+      idPromiseRef.current = createArticle({
+        title: (snap && plainTitleFrom(snap)) || DEFAULT_TITLE,
+        category: articleMeta.category,
+        author: articleMeta.author,
+        description: articleMeta.description,
+        status: "draft",
+        editorState: snap ?? {},
+      })
+        .then((newId) => {
+          setEditingId(newId);
+          window.history.replaceState(null, "", `/admin/editor/${newId}`);
+          return newId;
+        })
+        .catch((error) => {
+          idPromiseRef.current = null;
+          throw error;
+        });
+    }
+    return idPromiseRef.current;
+  };
+
+  const reportUploadError = (error: unknown) => {
+    console.error("Image upload failed", error);
+    const friendly = error instanceof Error && !("code" in error) ? error.message : getFirebaseErrorMessage(error, "Image upload failed.");
+    setImageError(friendly);
+    setNotice({ kind: "error", text: `Image upload failed: ${friendly}` });
+  };
+
+  /**
+   * Validates, shrinks and uploads an image; resolves to a URL to show it.
+   * If Firebase Storage can't be used (not enabled, rules not published, offline), the image is embedded in the
+   * article instead so the editor keeps working, and the author is told why.
+   */
+  const uploadAndGetUrl = async (file: File, slot: string): Promise<string> => {
+    if (!file.type.startsWith("image/")) throw new Error("Please choose an image file (JPG, PNG, WebP or GIF).");
+    if (file.size > 25 * 1024 * 1024) throw new Error("That image is over 25 MB. Please choose a smaller one.");
+    setUploading(true);
+    setImageError(null);
+    setSaveError(null);
+    try {
+      const prepared = await prepareImage(file);
+      if (prepared.size > 10 * 1024 * 1024) throw new Error("That image is still over 10 MB after compression. Please choose a smaller one.");
+      if (!storageDownRef.current) {
+        try {
+          const articleId = await ensureArticleId();
+          return await uploadImageToStorage(prepared, articleId, slot);
+        } catch (error) {
+          if (!isStorageUnavailable(error)) throw error;
+          storageDownRef.current = true; // do not make the author wait for every further image
+          console.warn("Firebase Storage unavailable; embedding images instead.", error);
+        }
+      }
+      if (/^image\/gif/.test(file.type)) throw new Error("Animated GIFs need Firebase Storage. Open /admin/setup to enable it, or use a JPG/PNG/WebP.");
+      const dataUrl = await makeInlineImage(prepared);
+      const latest = latestRef.current;
+      const used = latest ? JSON.stringify(mergeDrafts(latest.snap)).length : 0;
+      if (used + dataUrl.length > 850_000) {
+        throw new Error("Firebase Storage isn’t available and this article is already near the size limit for embedded images. Set up Storage (open /admin/setup) to add more images.");
+      }
+      setNotice({
+        kind: "info",
+        text: "Firebase Storage isn’t available, so this image was embedded in the article at a reduced size. Set up Storage for full-quality images.",
+        href: "/admin/setup",
+        hrefLabel: "Setup help",
+      });
+      return dataUrl;
+    } finally {
+      setUploading(false);
+    }
   };
 
   const uploadImage = async (file: File) => {
     if (!selectedElement) return;
-    setSaveStatus("saving");
+    const targetId = selectedElement;
     try {
-      const articleId = await ensureArticleId();
-      const url = await uploadImageToStorage(file, articleId, imageSlot("img"));
-      // recordHistory MUST come after setElements so the snapshot captures
-      // the new imageUrl, not the pre-upload blank state.
-      setElements((current) => {
-        const next = current.map((element) =>
-          element.id === selectedElement ? { ...element, imageUrl: url } : element
-        );
-        // Push a history entry using the updated elements array directly,
-        // bypassing captureSnapshot() which would read stale React state.
-        const snapshot: EditorSnapshot = {
-          elements: next, articleTitle, background, pageBackground,
-          pageBackgroundImage, pageWidth, pageShadow, pageRadius,
-        };
-        const nextHistory = historyRef.current.slice(0, historyIndexRef.current + 1);
-        nextHistory.push(snapshot);
-        historyRef.current = nextHistory;
-        historyIndexRef.current = nextHistory.length - 1;
-        return next;
-      });
-      setSaveStatus("saved");
+      const url = await uploadAndGetUrl(file, imageSlot("img"));
+      recordHistory();
+      setElements((current) => current.map((element) => (element.id === targetId ? { ...element, imageUrl: url } : element)));
     } catch (err) {
-      console.error("Image upload failed", err);
-      setSaveStatus("error");
-      setSaveError("Image upload failed — check Firebase Storage rules.");
+      reportUploadError(err);
     }
   };
 
   const uploadPageBackgroundImage = async (file: File) => {
-    setSaveStatus("saving");
     try {
-      const articleId = await ensureArticleId();
-      const url = await uploadImageToStorage(file, articleId, imageSlot("pageBg"));
-      // Push history with the NEW url directly; reading pageBackgroundImage
-      // state here would still return the old value due to React batching.
-      const snapshot: EditorSnapshot = {
-        elements, articleTitle, background, pageBackground,
-        pageBackgroundImage: url, pageWidth, pageShadow, pageRadius,
-      };
-      const nextHistory = historyRef.current.slice(0, historyIndexRef.current + 1);
-      nextHistory.push(snapshot);
-      historyRef.current = nextHistory;
-      historyIndexRef.current = nextHistory.length - 1;
+      const url = await uploadAndGetUrl(file, imageSlot("pageBg"));
+      recordHistory();
       setPageBackgroundImage(url);
-      setSaveStatus("saved");
     } catch (err) {
-      console.error("Background upload failed", err);
-      setSaveStatus("error");
-      setSaveError("Image upload failed — check Firebase Storage rules.");
+      reportUploadError(err);
     }
   };
 
@@ -641,62 +1033,32 @@ export default function EditorPage() {
 
   const addGalleryImage = async (file: File) => {
     if (!selectedArticleElement || selectedArticleElement.type !== "gallery") return;
-    setSaveStatus("saving");
+    const targetId = selectedArticleElement.id;
     try {
-      const articleId = await ensureArticleId();
-      const url = await uploadImageToStorage(file, articleId, imageSlot("gallery"));
-      setElements((current) => {
-        const next = current.map((element) =>
-          element.id === selectedArticleElement.id
-            ? { ...element, galleryImages: [...(element.galleryImages ?? []), url] }
-            : element
-        );
-        const snapshot: EditorSnapshot = {
-          elements: next, articleTitle, background, pageBackground,
-          pageBackgroundImage, pageWidth, pageShadow, pageRadius,
-        };
-        const nextHistory = historyRef.current.slice(0, historyIndexRef.current + 1);
-        nextHistory.push(snapshot);
-        historyRef.current = nextHistory;
-        historyIndexRef.current = nextHistory.length - 1;
-        return next;
-      });
-      setSaveStatus("saved");
+      const url = await uploadAndGetUrl(file, imageSlot("gallery"));
+      recordHistory();
+      setElements((current) => current.map((element) => (element.id === targetId ? { ...element, galleryImages: [...(element.galleryImages ?? []), url] } : element)));
     } catch (err) {
-      console.error("Gallery upload failed", err);
-      setSaveStatus("error");
-      setSaveError("Image upload failed — check Firebase Storage rules.");
+      reportUploadError(err);
     }
   };
 
   const updateGalleryImage = async (index: number, file: File) => {
     if (!selectedArticleElement || selectedArticleElement.type !== "gallery") return;
-    setSaveStatus("saving");
+    const targetId = selectedArticleElement.id;
     try {
-      const articleId = await ensureArticleId();
-      const url = await uploadImageToStorage(file, articleId, imageSlot("gallery"));
-      setElements((current) => {
-        const next = current.map((element) => {
-          if (element.id !== selectedArticleElement.id) return element;
+      const url = await uploadAndGetUrl(file, imageSlot("gallery"));
+      recordHistory();
+      setElements((current) =>
+        current.map((element) => {
+          if (element.id !== targetId) return element;
           const nextImages = [...(element.galleryImages ?? [])];
           nextImages[index] = url;
           return { ...element, galleryImages: nextImages };
-        });
-        const snapshot: EditorSnapshot = {
-          elements: next, articleTitle, background, pageBackground,
-          pageBackgroundImage, pageWidth, pageShadow, pageRadius,
-        };
-        const nextHistory = historyRef.current.slice(0, historyIndexRef.current + 1);
-        nextHistory.push(snapshot);
-        historyRef.current = nextHistory;
-        historyIndexRef.current = nextHistory.length - 1;
-        return next;
-      });
-      setSaveStatus("saved");
+        })
+      );
     } catch (err) {
-      console.error("Gallery update failed", err);
-      setSaveStatus("error");
-      setSaveError("Image upload failed — check Firebase Storage rules.");
+      reportUploadError(err);
     }
   };
 
@@ -724,7 +1086,7 @@ export default function EditorPage() {
 
   // ── Rendering ──────────────────────────────────────
   const getElementBaseStyle = (element: ArticleElement): CSSProperties => ({
-    fontFamily: element.fontFamily,
+    fontFamily: fontStack(element.fontFamily),
     fontSize: `${element.fontSize}px`,
     color: element.color,
     textAlign: element.textAlign,
@@ -751,35 +1113,39 @@ export default function EditorPage() {
 
     const handleEditableInput = (event: React.FormEvent<HTMLDivElement>) => {
       richTextDraftRef.current[element.id] = event.currentTarget.innerHTML;
+      markDirty();
+      schedulePreview();
     };
 
-    const handleEditableBlur = (event: React.FocusEvent<HTMLDivElement>) => {
-      const html = richTextDraftRef.current[element.id] ?? event.currentTarget.innerHTML;
-      updateElementContent(element.id, html);
+    const handleEditableBlur = () => {
+      const html = richTextDraftRef.current[element.id];
+      // Commit only if something was actually typed; a stale draft must never overwrite newer content.
+      if (html !== undefined && html !== element.content) updateElementContent(element.id, html);
+      else delete richTextDraftRef.current[element.id];
     };
 
     if (element.type === "title") {
       return isPreview
-        ? <h1 style={baseStyle} dangerouslySetInnerHTML={{ __html: sanitizeHtml(element.content) }} />
-        : <div id={`rich-text-${element.id}`} contentEditable suppressContentEditableWarning className="article-title-input" style={{ ...baseStyle, minHeight: "1.4em", cursor: "text" }} onInput={handleEditableInput} onBlur={handleEditableBlur} dangerouslySetInnerHTML={{ __html: sanitizeHtml(element.content) }} />;
+        ? <h1 style={baseStyle} dangerouslySetInnerHTML={cachedHtml(element.content)} />
+        : <div id={`rich-text-${element.id}`} contentEditable suppressContentEditableWarning className="article-title-input" style={{ ...baseStyle, minHeight: "1.4em", cursor: "text" }} onInput={handleEditableInput} onBlur={handleEditableBlur} dangerouslySetInnerHTML={cachedHtml(element.content)} />;
     }
 
     if (element.type === "heading") {
       return isPreview
-        ? <h2 style={baseStyle} dangerouslySetInnerHTML={{ __html: sanitizeHtml(element.content) }} />
-        : <div id={`rich-text-${element.id}`} contentEditable suppressContentEditableWarning className="article-title-input" style={{ ...baseStyle, minHeight: "1.4em", cursor: "text" }} onInput={handleEditableInput} onBlur={handleEditableBlur} dangerouslySetInnerHTML={{ __html: sanitizeHtml(element.content) }} />;
+        ? <h2 style={baseStyle} dangerouslySetInnerHTML={cachedHtml(element.content)} />
+        : <div id={`rich-text-${element.id}`} contentEditable suppressContentEditableWarning className="article-title-input" style={{ ...baseStyle, minHeight: "1.4em", cursor: "text" }} onInput={handleEditableInput} onBlur={handleEditableBlur} dangerouslySetInnerHTML={cachedHtml(element.content)} />;
     }
 
     if (element.type === "text") {
       return isPreview
-        ? <p style={baseStyle} dangerouslySetInnerHTML={{ __html: sanitizeHtml(element.content) }} />
-        : <div id={`rich-text-${element.id}`} contentEditable suppressContentEditableWarning className="article-body-input" style={{ ...baseStyle, minHeight: "1.4em", cursor: "text" }} onInput={handleEditableInput} onBlur={handleEditableBlur} dangerouslySetInnerHTML={{ __html: sanitizeHtml(element.content) }} />;
+        ? <p style={baseStyle} dangerouslySetInnerHTML={cachedHtml(element.content)} />
+        : <div id={`rich-text-${element.id}`} contentEditable suppressContentEditableWarning className="article-body-input" style={{ ...baseStyle, minHeight: "1.4em", cursor: "text" }} onInput={handleEditableInput} onBlur={handleEditableBlur} dangerouslySetInnerHTML={cachedHtml(element.content)} />;
     }
 
     if (element.type === "quote") {
       return isPreview
-        ? <blockquote style={baseStyle} dangerouslySetInnerHTML={{ __html: sanitizeHtml(element.content) }} />
-        : <div id={`rich-text-${element.id}`} contentEditable suppressContentEditableWarning style={{ ...baseStyle, minHeight: "1.4em", cursor: "text" }} onInput={handleEditableInput} onBlur={handleEditableBlur} dangerouslySetInnerHTML={{ __html: sanitizeHtml(element.content) }} />;
+        ? <blockquote style={baseStyle} dangerouslySetInnerHTML={cachedHtml(element.content)} />
+        : <div id={`rich-text-${element.id}`} contentEditable suppressContentEditableWarning style={{ ...baseStyle, minHeight: "1.4em", cursor: "text" }} onInput={handleEditableInput} onBlur={handleEditableBlur} dangerouslySetInnerHTML={cachedHtml(element.content)} />;
     }
 
     if (element.type === "divider") return <hr />;
@@ -940,17 +1306,39 @@ export default function EditorPage() {
             ← Dashboard
           </button>
           <img src="/BITS_BLUE_LOGO.png" alt="BITS Logo" className="brand-mark-img" />
-          <div>School Publication Studio</div>
+          <div>BITS Content Studio</div>
         </div>
 
         <div className="topbar-actions">
           <span className={`save-status save-status--${saveStatus}`}>{saveLabel}</span>
           {saveError && <span className="save-error-hint">{saveError}</span>}
-          <button className="secondary-button" onClick={() => setPreviewOpen(true)}>Preview</button>
-          <button className="secondary-button" onClick={() => handleSave(false)}>Save</button>
-          <button className="primary-button" onClick={() => handleSave(true)}>Publish</button>
+          <button className="secondary-button" onClick={openPreview}>Preview</button>
+          <button className="secondary-button" disabled={saveStatus === "saving" || uploading} onClick={() => void handleSave(false)}>
+            {articleMeta.status === "published" ? "Save changes" : "Save draft"}
+          </button>
+          {articleMeta.status !== "published" && (
+            <button className="primary-button" disabled={saveStatus === "saving" || uploading} onClick={() => void handleSave(true)}>Publish</button>
+          )}
         </div>
       </header>
+
+      {restoreOffer && (
+        <div className="editor-notice editor-notice--info" role="alert">
+          <span>
+            Found unsaved changes from {new Date(restoreOffer.savedAt).toLocaleString()} on this device.
+          </span>
+          <button type="button" className="notice-action" onClick={restoreLocalDraft}>Restore them</button>
+          <button type="button" className="notice-action" onClick={discardLocalDraft}>Discard</button>
+        </div>
+      )}
+      {notice && (
+        <div className={`editor-notice editor-notice--${notice.kind}`} role={notice.kind === "error" ? "alert" : "status"}>
+          <span>{notice.text}</span>
+          {notice.href && <a className="notice-action" href={notice.href} target="_blank" rel="noopener noreferrer">{notice.hrefLabel}</a>}
+          <button type="button" className="notice-close" aria-label="Dismiss" onClick={() => setNotice(null)}>×</button>
+        </div>
+      )}
+      {uploading && <div className="editor-notice editor-notice--info" role="status"><span>Uploading image…</span></div>}
 
       <main className="workspace">
         {/* Left sidebar */}
@@ -996,9 +1384,12 @@ export default function EditorPage() {
               <button type="button" className="toolbar-button" aria-label="Zoom out" disabled={zoomIndex === 0} onClick={() => setZoomIndex((i) => Math.max(0, i - 1))}>−</button>
               <button type="button" className="zoom-value zoom-reset" title="Reset zoom" onClick={() => setZoomIndex(ZOOM_STEPS.indexOf(100))}>{ZOOM_STEPS[zoomIndex]}%</button>
               <button type="button" className="toolbar-button" aria-label="Zoom in" disabled={zoomIndex === ZOOM_STEPS.length - 1} onClick={() => setZoomIndex((i) => Math.min(ZOOM_STEPS.length - 1, i + 1))}>+</button>
+              <span className="toolbar-divider" />
+              <button type="button" className="toolbar-button" aria-label="Undo" title="Undo (Ctrl+Z)" disabled={historyCounts.past === 0} onClick={undo}>↶</button>
+              <button type="button" className="toolbar-button" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" disabled={historyCounts.future === 0} onClick={redo}>↷</button>
             </div>
             <div className="canvas-toolbar-right">
-              <button className="toolbar-button" onClick={() => setPreviewOpen(true)}>Preview</button>
+              <button className="toolbar-button" onClick={openPreview}>Preview</button>
               <span className={`canvas-status canvas-status--${saveStatus}`}>{saveLabel}</span>
             </div>
           </div>
@@ -1031,13 +1422,37 @@ export default function EditorPage() {
                     <div><strong>{selectedArticleElement.type.charAt(0).toUpperCase() + selectedArticleElement.type.slice(1)}</strong><small>Selected element</small></div>
                   </div>
 
+                  <div className="element-actions">
+                    <button type="button" className="toolbar-button" disabled={elements.findIndex((e) => e.id === selectedArticleElement.id) === 0} onClick={() => moveElement(selectedArticleElement.id, -1)}>↑ Up</button>
+                    <button type="button" className="toolbar-button" disabled={elements.findIndex((e) => e.id === selectedArticleElement.id) === elements.length - 1} onClick={() => moveElement(selectedArticleElement.id, 1)}>↓ Down</button>
+                    {selectedArticleElement.type !== "title" && (
+                      <>
+                        <button type="button" className="toolbar-button" onClick={() => duplicateElement(selectedArticleElement.id)}>Duplicate</button>
+                        <button type="button" className="toolbar-button element-actions-danger" onClick={() => deleteElement(selectedArticleElement.id)}>Delete</button>
+                      </>
+                    )}
+                  </div>
+
                   {/* ── IMAGE-specific panel ── */}
                   {selectedArticleElement.type === "image" && (
                     <>
                       <div className="property">
                         <label>Image upload</label>
-                        <input type="file" accept="image/*" onChange={(event) => event.target.files?.[0] && uploadImage(event.target.files[0])} />
+                        <input type="file" accept="image/*" onChange={(event) => { const f = event.target.files?.[0]; event.target.value = ""; if (f) void uploadImage(f); }} />
+                        {uploading && <p className="status-note">Uploading…</p>}
+                        {imageError && <p className="field-error" role="alert">{imageError}</p>}
                         {selectedArticleElement.imageUrl && <img className="image-preview" src={selectedArticleElement.imageUrl} alt="Selected" />}
+                      </div>
+
+                      <div className="property">
+                        <label htmlFor="image-alt-input">Alt text (describe the image)</label>
+                        <input
+                          id="image-alt-input"
+                          type="text"
+                          placeholder="e.g. Students at the IT Week opening"
+                          value={PLACEHOLDER_ALTS.includes(selectedArticleElement.content) ? "" : selectedArticleElement.content}
+                          onChange={(event) => updateElementContent(selectedArticleElement.id, event.target.value)}
+                        />
                       </div>
 
                       <div className="property">
@@ -1110,12 +1525,12 @@ export default function EditorPage() {
                           {(selectedArticleElement.galleryImages ?? []).map((image, index) => (
                             <div key={index} className="gallery-item">
                               {image ? <img src={image} alt={`Gallery ${index + 1}`} /> : <div className="gallery-placeholder">Add image</div>}
-                              <input type="file" accept="image/*" onChange={(event) => event.target.files?.[0] && updateGalleryImage(index, event.target.files[0])} />
+                              <input type="file" accept="image/*" onChange={(event) => { const f = event.target.files?.[0]; event.target.value = ""; if (f) void updateGalleryImage(index, f); }} />
                               <button type="button" onClick={() => removeGalleryImage(index)}>Remove</button>
                             </div>
                           ))}
                           <button type="button" className="gallery-add-button" onClick={() => document.getElementById("gallery-upload")?.click()}>Add image</button>
-                          <input id="gallery-upload" type="file" accept="image/*" style={{ display: "none" }} onChange={(event) => event.target.files?.[0] && addGalleryImage(event.target.files[0])} />
+                          <input id="gallery-upload" type="file" accept="image/*" style={{ display: "none" }} onChange={(event) => { const f = event.target.files?.[0]; event.target.value = ""; if (f) void addGalleryImage(f); }} />
                         </div>
                       </div>
 
@@ -1256,20 +1671,20 @@ export default function EditorPage() {
           {activeTab === "background" && (
             <div className="panel-content">
               <div className="panel-heading"><h3>Background</h3><p>Customize the space around your article.</p></div>
-              <div className="property"><label>Editor background</label><div className="color-picker-row"><input type="color" value={background} onChange={(event) => setBackground(event.target.value)} /><input type="text" value={background} onChange={(event) => setBackground(event.target.value)} /></div></div>
-              <div className="property"><label>Page background</label><div className="color-picker-row"><input type="color" value={pageBackground} onChange={(event) => setPageBackground(event.target.value)} /><input type="text" value={pageBackground} onChange={(event) => setPageBackground(event.target.value)} /></div></div>
-              <div className="property"><label>Background image</label><input type="file" accept="image/*" onChange={(event) => event.target.files?.[0] && uploadPageBackgroundImage(event.target.files[0])} /><button type="button" className="gallery-add-button" onClick={clearPageBackgroundImage}>Remove image</button>{pageBackgroundImage ? <img className="image-preview" src={pageBackgroundImage} alt="Background preview" /> : null}</div>
-              <div className="property"><label>Presets</label><div className="color-presets"><button className="preset-color white" onClick={() => setBackground("#ffffff")} /><button className="preset-color blue" onClick={() => setBackground("#edf7fb")} /><button className="preset-color green" onClick={() => setBackground("#eef8f1")} /><button className="preset-color yellow" onClick={() => setBackground("#fff8e8")} /><button className="preset-color pink" onClick={() => setBackground("#fff0f5")} /><button className="preset-color purple" onClick={() => setBackground("#f4f0fb")} /></div></div>
+              <div className="property"><label>Editor background</label><div className="color-picker-row"><input type="color" value={background} onChange={(event) => editPage("Background", () => setBackground(event.target.value))} /><input type="text" value={background} onChange={(event) => editPage("Background", () => setBackground(event.target.value))} /></div></div>
+              <div className="property"><label>Page background</label><div className="color-picker-row"><input type="color" value={pageBackground} onChange={(event) => editPage("PageBackground", () => setPageBackground(event.target.value))} /><input type="text" value={pageBackground} onChange={(event) => editPage("PageBackground", () => setPageBackground(event.target.value))} /></div></div>
+              <div className="property"><label>Background image</label><input type="file" accept="image/*" onChange={(event) => { const f = event.target.files?.[0]; event.target.value = ""; if (f) void uploadPageBackgroundImage(f); }} /><button type="button" className="gallery-add-button" onClick={clearPageBackgroundImage}>Remove image</button>{pageBackgroundImage ? <img className="image-preview" src={pageBackgroundImage} alt="Background preview" /> : null}</div>
+              <div className="property"><label>Presets</label><div className="color-presets"><button className="preset-color white" onClick={() => editPage("background", () => setBackground("#ffffff"))} /><button className="preset-color blue" onClick={() => editPage("background", () => setBackground("#edf7fb"))} /><button className="preset-color green" onClick={() => editPage("background", () => setBackground("#eef8f1"))} /><button className="preset-color yellow" onClick={() => editPage("background", () => setBackground("#fff8e8"))} /><button className="preset-color pink" onClick={() => editPage("background", () => setBackground("#fff0f5"))} /><button className="preset-color purple" onClick={() => editPage("background", () => setBackground("#f4f0fb"))} /></div></div>
             </div>
           )}
 
           {activeTab === "layout" && (
             <div className="panel-content">
               <div className="panel-heading"><h3>Layout</h3><p>Control the size and spacing of your article.</p></div>
-              <div className="property"><label>Page size</label><select value={pageWidth} onChange={(event) => setPageWidth(event.target.value)}><option value="700">Compact</option><option value="800">A4</option><option value="850">Magazine</option><option value="950">Wide</option></select></div>
-              <div className="property"><label>Page width</label><div className="range-value"><span>{pageWidth}px</span></div><input type="range" min="650" max="1000" value={pageWidth} onChange={(event) => setPageWidth(event.target.value)} /></div>
-              <div className="property"><label>Page radius</label><input type="range" min="0" max="25" value={pageRadius} onChange={(event) => setPageRadius(event.target.value)} /></div>
-              <div className="property"><label>Page shadow</label><div className="toggle-row"><span>Show page shadow</span><button className={pageShadow ? "toggle active" : "toggle"} onClick={() => setPageShadow(!pageShadow)}><span /></button></div></div>
+              <div className="property"><label>Page size</label><select value={pageWidth} onChange={(event) => editPage("PageWidth", () => setPageWidth(event.target.value))}><option value="700">Compact</option><option value="800">A4</option><option value="850">Magazine</option><option value="950">Wide</option></select></div>
+              <div className="property"><label>Page width</label><div className="range-value"><span>{pageWidth}px</span></div><input type="range" min="650" max="1000" value={pageWidth} onChange={(event) => editPage("PageWidth", () => setPageWidth(event.target.value))} /></div>
+              <div className="property"><label>Page radius</label><input type="range" min="0" max="25" value={pageRadius} onChange={(event) => editPage("PageRadius", () => setPageRadius(event.target.value))} /></div>
+              <div className="property"><label>Page shadow</label><div className="toggle-row"><span>Show page shadow</span><button className={pageShadow ? "toggle active" : "toggle"} onClick={() => editPage("shadow", () => setPageShadow(!pageShadow))}><span /></button></div></div>
             </div>
           )}
 
@@ -1279,58 +1694,36 @@ export default function EditorPage() {
               <div className="property"><label>Title</label><input type="text" value={articleTitle} onChange={(event) => updateTitleContent(event.target.value)} /></div>
               <div className="property">
                 <label>Category</label>
-                <select value={articleMeta.category} onChange={(e) => setArticleMeta((m) => ({ ...m, category: e.target.value }))}>
+                <select value={articleMeta.category} onChange={(e) => editMeta({ category: e.target.value })}>
                   <option>School Events</option><option>Announcements</option><option>News</option><option>Organization</option><option>Features</option>
                 </select>
               </div>
-              <div className="property"><label>Author</label><input type="text" placeholder="Author name" value={articleMeta.author} onChange={(e) => setArticleMeta((m) => ({ ...m, author: e.target.value }))} /></div>
+              <div className="property"><label>Author</label><input type="text" placeholder="Author name" value={articleMeta.author} onChange={(e) => editMeta({ author: e.target.value })} /></div>
               <div className="property">
                 <label>Status</label>
-                <select value={articleMeta.status} onChange={(e) => setArticleMeta((m) => ({ ...m, status: e.target.value as "draft" | "published" }))}>
-                  <option value="draft">Draft</option><option value="published">Published</option>
-                </select>
+                <div className="status-row">
+                  <span className={`status-pill status-pill--${articleMeta.status}`}>{articleMeta.status === "published" ? "Published" : "Draft"}</span>
+                  {articleMeta.status === "published" && editingId && (
+                    <>
+                      <a className="status-link" href={`/news/${editingId}`} target="_blank" rel="noopener noreferrer">View live ↗</a>
+                      <button type="button" className="status-link" onClick={() => { if (window.confirm("Move this article back to drafts? It will disappear from the public site.")) void handleSave(false, true); }}>Unpublish</button>
+                    </>
+                  )}
+                </div>
               </div>
-              <div className="property"><label>Description</label><textarea placeholder="Write a short description..." rows={5} value={articleMeta.description} onChange={(e) => setArticleMeta((m) => ({ ...m, description: e.target.value }))} /></div>
+              <div className="property">
+                <label>Thumbnail</label>
+                {(() => {
+                  const cover = findCoverImage(captureSnapshot());
+                  return cover ? <img className="image-preview" src={cover} alt="Article thumbnail" /> : <p className="status-note">The first image in the article is used as its thumbnail. Add one to get a thumbnail.</p>;
+                })()}
+              </div>
+              <div className="property"><label>Description</label><textarea placeholder="Write a short description..." rows={5} value={articleMeta.description} onChange={(e) => editMeta({ description: e.target.value })} /></div>
             </div>
           )}
         </aside>
       </main>
 
-      {/* ── Preview overlay ─────────────────────────────── */}
-      {previewOpen && (
-        <div className="preview-overlay">
-          <div className="preview-window">
-            <header className="preview-header">
-              <div className="preview-header-left">
-                <button className="close-preview" onClick={() => setPreviewOpen(false)}>←</button>
-                <div><strong>Article Preview</strong><small>Reader view</small></div>
-              </div>
-              <div className="preview-controls">
-                <button className={previewMode === "desktop" ? "preview-device active" : "preview-device"} onClick={() => setPreviewMode("desktop")}>Desktop</button>
-                <button className={previewMode === "tablet" ? "preview-device active" : "preview-device"} onClick={() => setPreviewMode("tablet")}>Tablet</button>
-                <button className={previewMode === "mobile" ? "preview-device active" : "preview-device"} onClick={() => setPreviewMode("mobile")}>Mobile</button>
-              </div>
-              <button className="primary-button" onClick={() => setPreviewOpen(false)}>Back to Editor</button>
-            </header>
-
-            {/* ── Sticky reader header inside preview ── */}
-            <div className="reader-header">
-              <div className="reader-header-inner">
-                <img src="/BITS_BLUE_LOGO.png" alt="BITS Logo" className="reader-header-logo-img" />
-                <span className="reader-header-name">Bedan Information Technology Society</span>
-              </div>
-            </div>
-
-            <div className={`preview-stage ${previewMode}`} style={{ background, backgroundImage: pageBackgroundImage ? `url(${pageBackgroundImage})` : undefined, backgroundSize: "cover", backgroundPosition: "center", backgroundAttachment: "fixed" }}>
-              <article className="preview-article" style={{ background: pageBackground, width: `${previewMode === "desktop" ? pageWidth : previewMode === "tablet" ? "720" : "390"}px`, borderRadius: `${pageRadius}px`, boxShadow: pageShadow ? "0 18px 45px rgba(52, 91, 111, 0.10), 0 3px 10px rgba(52, 91, 111, 0.05)" : "none" }}>
-                <div className="blank-article">
-                  {elements.map((element) => <div key={element.id}>{renderElement(element, true)}</div>)}
-                </div>
-              </article>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

@@ -13,10 +13,8 @@
   text-align: left;
 }
 
-.admin-root button,
-.admin-root input,
-.admin-root select,
-.admin-root textarea {
+/* :where() keeps this at zero specificity so every component's own font-size still wins. */
+:where(.admin-root) :where(button, input, select, textarea) {
   font: inherit;
 }
 
@@ -2218,3 +2216,21 @@ blockquote {
   letter-spacing: 0.02em;
 }
 
+
+/* ── Editor notices, history, element actions (added) ── */
+.editor-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; padding: 0.65rem 1.25rem; font-size: 14px; border-bottom: 1px solid transparent; }
+.editor-notice span { flex: 1 1 auto; }
+.editor-notice--success { background: #e8f7ee; color: #14532d; border-color: #b9e3c8; }
+.editor-notice--error { background: #fdecec; color: #7d1a14; border-color: #f2c1c1; }
+.editor-notice--info { background: #e8f3fd; color: #14407a; border-color: #b8d4f0; }
+.notice-action { background: #fff; border: 1px solid currentColor; color: inherit; border-radius: 8px; padding: 4px 12px; font-size: 13px; font-weight: 600; text-decoration: none; cursor: pointer; }
+.notice-close { background: none; border: 0; color: inherit; font-size: 20px; line-height: 1; cursor: pointer; padding: 0 4px; }
+.element-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+.element-actions-danger { color: #b3261e; }
+.status-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.status-pill { padding: 3px 12px; border-radius: 999px; font-size: 12px; font-weight: 700; background: #fff4d6; color: #7a5600; }
+.status-pill--published { background: #e1f5e9; color: #14532d; }
+.status-link { background: none; border: 0; padding: 0; color: #326cba; font-size: 13px; font-family: inherit; text-decoration: underline; cursor: pointer; }
+.status-note { font-size: 13px; color: #5b6f80; margin: 0; }
+.toolbar-button:disabled { opacity: 0.4; cursor: not-allowed; }
+.field-error { margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; background: #fdecec; color: #7d1a14; border: 1px solid #f2c1c1; font-size: 12.5px; line-height: 1.4; }

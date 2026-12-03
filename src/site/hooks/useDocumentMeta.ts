@@ -40,7 +40,7 @@ export function useDocumentMeta({ title, description, image, path, type = "websi
   useEffect(() => {
     const fullTitle = title ? `${title} | ${ORG.short}` : `${ORG.name} (${ORG.short}) | ${ORG.school}`;
     const desc = description || DEFAULT_DESCRIPTION;
-    const img = absolute(image || "/og-image.jpg");
+    const img = absolute(image && !image.startsWith("data:") ? image : "/og-image.jpg");
     const url = path !== undefined ? absolute(path) : null;
 
     document.title = fullTitle;

@@ -2,8 +2,8 @@ rules_version = '2';
 
 // BITS website — Firestore security rules.
 //
-// Editors are users with a document at admins/<their uid>. Those documents can only be
-// created from the Firebase console (or Admin SDK): clients can never grant themselves access.
+// Editors are users with a document at admins/<their uid>. The FIRST editor is created by hand in the
+// Firebase console; after that, new editors request access in the app and an existing editor approves them.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -15,10 +15,36 @@ service cloud.firestore {
       return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
 
-    // A signed-in user may only check whether THEY are an editor.
+    // Editors are the users with a document here. Nobody can write it directly; an existing editor
+    // can only create one while approving a pending access request (checked below), and can
+    // remove other editors (never themselves).
     match /admins/{uid} {
-      allow get: if signedIn() && request.auth.uid == uid;
-      allow list, write: if false;
+      allow get: if signedIn() && (request.auth.uid == uid || isEditor());
+      allow list: if isEditor();
+      allow create: if isEditor()
+        && exists(/databases/$(database)/documents/accessRequests/$(uid))
+        && get(/databases/$(database)/documents/accessRequests/$(uid)).data.status == 'pending'
+        && getAfter(/databases/$(database)/documents/accessRequests/$(uid)).data.status == 'approved'
+        && request.resource.data.email == get(/databases/$(database)/documents/accessRequests/$(uid)).data.email;
+      allow update: if false;
+      allow delete: if isEditor() && request.auth.uid != uid;
+    }
+
+    // Someone who is not yet an editor asks for access. The email must be verified (Google verifies it
+    // for Google sign-in; password accounts verify through the emailed link).
+    match /accessRequests/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || isEditor());
+      allow list: if isEditor();
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && request.auth.token.email_verified == true
+        && request.resource.data.status == 'pending'
+        && request.resource.data.email == request.auth.token.email.lower()
+        && !exists(/databases/$(database)/documents/admins/$(uid));
+      allow update: if isEditor()
+        && request.resource.data.status in ['approved', 'denied']
+        && request.resource.data.email == resource.data.email;
+      allow delete: if isEditor() || (signedIn() && request.auth.uid == uid);
     }
 
     // Public visitors can read PUBLISHED articles only. Drafts are visible to editors only.

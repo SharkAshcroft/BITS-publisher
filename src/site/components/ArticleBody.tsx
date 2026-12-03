@@ -1,5 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
 import { isExternalUrl, safeUrl, sanitizeHtml } from "../../lib/sanitize";
+import { fontStack } from "../../lib/fonts";
+import { isUsableImage } from "../../lib/articles";
 
 // Shape of the elements saved by the editor (src/admin/EditorPage.tsx). Every field is
 // optional on purpose: older articles may lack newer fields and must still render.
@@ -33,11 +35,11 @@ export type ArticleSnapshot = {
 };
 
 const PLACEHOLDER_ALTS = new Set(["Image Placeholder", "Gallery Placeholder", "Event photo", "Story photo"]);
-const isRemote = (u?: string): u is string => typeof u === "string" && /^https?:\/\//i.test(u);
+const isRemote = (u?: string): u is string => isUsableImage(u);
 
 function boxStyle(el: ArticleElement): CSSProperties {
   return {
-    fontFamily: el.fontFamily ? `${el.fontFamily}, var(--font-body)` : undefined,
+    fontFamily: fontStack(el.fontFamily),
     fontSize: el.fontSize ? `${el.fontSize}px` : undefined,
     color: el.color,
     textAlign: el.textAlign,

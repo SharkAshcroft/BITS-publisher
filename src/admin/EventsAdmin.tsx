@@ -12,7 +12,7 @@ import {
 import { ACTIVITIES } from "../data/activities";
 import { formatDate, tsToDate } from "../lib/articles";
 import { invalidatePublicContent, useEvents, usePublishedArticles } from "../lib/content";
-import AdminNav from "./AdminNav";
+import AdminHeader from "./AdminHeader";
 import "./admin.css";
 
 type Draft = {
@@ -137,21 +137,7 @@ export default function EventsAdmin() {
 
   return (
     <div className="admin-root admin-page">
-      <header className="topbar">
-        <div className="brand">
-          <img src="/brand/bits-blue.png" alt="BITS logo" className="brand-mark-img" />
-          <div>
-            <div className="brand-name">BITS Content Studio</div>
-            <div className="brand-subtitle">Events</div>
-          </div>
-        </div>
-        <AdminNav />
-        <div className="topbar-actions">
-          <button type="button" className="primary-button" onClick={() => { setError(null); setDraft({ ...EMPTY }); }}>
-            + New event
-          </button>
-        </div>
-      </header>
+      <AdminHeader title="Events" actions={<button type="button" className="admin-btn admin-btn--primary admin-btn--sm" onClick={() => { setError(null); setDraft({ ...EMPTY }); }}>+ New event</button>} />
 
       <main className="admin-body">
         <p className="admin-hint">
@@ -200,7 +186,7 @@ export default function EventsAdmin() {
             {draft.coverImage && (
               <div className="admin-thumb">
                 <img src={draft.coverImage} alt="Event cover preview" />
-                <button type="button" className="admin-text-button" onClick={() => setDraft({ ...draft, coverImage: "" })}>Remove image</button>
+                <button type="button" className="admin-link" onClick={() => setDraft({ ...draft, coverImage: "" })}>Remove image</button>
               </div>
             )}
             <label className="admin-check">
@@ -209,8 +195,8 @@ export default function EventsAdmin() {
             </label>
             {error && <p className="admin-msg admin-msg--error" role="alert">{error}</p>}
             <div className="admin-actions">
-              <button type="submit" className="primary-button" disabled={busy}>{busy ? "Saving…" : "Save event"}</button>
-              <button type="button" className="secondary-button" onClick={() => setDraft(null)}>Cancel</button>
+              <button type="submit" className="admin-btn admin-btn--primary" disabled={busy}>{busy ? "Saving…" : "Save event"}</button>
+              <button type="button" className="admin-btn admin-btn--secondary" onClick={() => setDraft(null)}>Cancel</button>
             </div>
           </form>
         )}
@@ -218,7 +204,7 @@ export default function EventsAdmin() {
         {events.status === "loading" && <p className="admin-hint" role="status">Loading events…</p>}
         {events.status === "error" && (
           <p className="admin-msg admin-msg--error" role="alert">
-            {events.error} <button type="button" className="admin-text-button" onClick={events.reload}>Retry</button>
+            {events.error} <button type="button" className="admin-link" onClick={events.reload}>Retry</button>
           </p>
         )}
         {events.status === "ready" && sorted.length === 0 && !draft && (
@@ -227,7 +213,7 @@ export default function EventsAdmin() {
         {sorted.length > 0 && (
           <ul className="admin-list">
             {sorted.map((event) => (
-              <li key={event.id} className="admin-list-row">
+              <li key={event.id} className="admin-row">
                 <div>
                   <strong>{event.title}</strong>
                   {event.featured && <span className="admin-pill">Featured</span>}
@@ -237,8 +223,8 @@ export default function EventsAdmin() {
                   </small>
                 </div>
                 <div className="admin-actions">
-                  <button type="button" className="secondary-button" onClick={() => edit(event)}>Edit</button>
-                  <button type="button" className="secondary-button admin-danger" disabled={busy} onClick={() => void onDelete(event.id)}>
+                  <button type="button" className="admin-btn admin-btn--secondary" onClick={() => edit(event)}>Edit</button>
+                  <button type="button" className="admin-btn admin-btn--danger admin-btn--sm" disabled={busy} onClick={() => void onDelete(event.id)}>
                     {confirmId === event.id ? "Click again to delete" : "Delete"}
                   </button>
                 </div>

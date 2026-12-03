@@ -21,6 +21,7 @@ import {
   orderBy,
   serverTimestamp,
   Timestamp,
+  writeBatch,
   type FieldValue,
 } from "firebase/firestore";
 
@@ -40,9 +41,16 @@ const firebaseConfig = {
   appId: env.VITE_FIREBASE_APP_ID ?? "1:113511747545:web:dc92966b59dd6feb0cd3c8",
 };
 
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const FIREBASE_BUCKET = firebaseConfig.storageBucket;
+
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app);
 export const storage = getStorage(app);
+// By default the Storage SDK silently retries a failed upload for up to 10 minutes, which looks like "nothing happens".
+// Fail fast instead so the editor can show what is wrong.
+storage.maxUploadRetryTime = 15000;
+storage.maxOperationRetryTime = 15000;
 export const auth = getAuth(app);
 
 const FIREBASE_TIMEOUT_MS = 12000;
@@ -78,6 +86,18 @@ export function getFirebaseErrorMessage(error: unknown, fallback = "Firebase req
         return "Firestore is not enabled or configured correctly for this project.";
       case "not-found":
         return "The requested article could not be found in Firestore.";
+      case "storage/unauthorized":
+        return "Firebase Storage refused the upload. Publish storage.rules in Firebase → Storage → Rules (open /admin/setup for the exact rules), and make sure you are signed in as an editor.";
+      case "storage/unauthenticated":
+        return "You are signed out. Sign in again, then retry the upload.";
+      case "storage/bucket-not-found":
+      case "storage/project-not-found":
+        return "Firebase Storage is not set up for this project yet. Open Firebase → Storage → Get started (it may require the Blaze plan).";
+      case "storage/quota-exceeded":
+        return "The Firebase Storage quota is used up.";
+      case "storage/retry-limit-exceeded":
+      case "storage/timeout":
+        return "The upload took too long or could not reach Firebase Storage. Check your connection; if it keeps happening, Storage may not be enabled for this project (open /admin/setup).";
       default:
         break;
     }
@@ -202,8 +222,27 @@ export async function uploadImageToStorage(
   const ext = file.name.split(".").pop() ?? "webp";
   const path = `images/${articleId}/${slot}.${ext}`;
   const fileRef = storageRef(storage, path);
-  await uploadBytes(fileRef, file);
-  return getDownloadURL(fileRef);
+  await withStorageTimeout(uploadBytes(fileRef, file), 45000);
+  return withStorageTimeout(getDownloadURL(fileRef), 15000);
+}
+
+/** True when a failure means "Storage can't be used right now" (as opposed to a bad file). */
+export function isStorageUnavailable(error: unknown): boolean {
+  const code = typeof error === "object" && error && "code" in error ? String((error as { code: string }).code) : "";
+  return [
+    "storage/unauthorized", "storage/unauthenticated", "storage/bucket-not-found", "storage/project-not-found",
+    "storage/quota-exceeded", "storage/retry-limit-exceeded", "storage/timeout", "storage/unknown",
+  ].includes(code);
+}
+
+function withStorageTimeout<T>(operation: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<T>((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error("Storage upload timed out"), { code: "storage/timeout" })), ms);
+  });
+  return Promise.race([operation, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }
 
 /**
@@ -326,4 +365,115 @@ export async function uploadEventImage(file: File, eventKey: string): Promise<st
   const fileRef = storageRef(storage, `events/${eventKey}/cover_${Date.now()}.${ext}`);
   await uploadBytes(fileRef, file);
   return getDownloadURL(fileRef);
+}
+
+
+// ─── Editor access (requests, approvals, team) ────────────────────────────────
+
+export type AccessRequestStatus = "pending" | "approved" | "denied";
+
+export type AccessRequest = {
+  /** Same as the requester's Firebase user id. */
+  id: string;
+  email: string;
+  name: string;
+  status: AccessRequestStatus;
+  createdAt?: Timestamp | null;
+  decidedBy?: string;
+  decidedAt?: Timestamp | null;
+};
+
+export type EditorRecord = {
+  id: string;
+  email: string;
+  name: string;
+  addedBy?: string;
+  addedAt?: Timestamp | null;
+};
+
+const ACCESS_REQUESTS = "accessRequests";
+const ADMINS = "admins";
+
+export async function getMyAccessRequest(uid: string): Promise<AccessRequest | null> {
+  const snap = await withFirebaseTimeout(getDoc(doc(db, ACCESS_REQUESTS, uid)), "Checking your access request");
+  return snap.exists() ? ({ id: snap.id, ...snap.data() } as AccessRequest) : null;
+}
+
+/** Creates a pending request. Rules only allow it for a verified email address. */
+export async function createAccessRequest(user: { uid: string; email: string; name: string }): Promise<void> {
+  await withFirebaseTimeout(
+    setDoc(doc(db, ACCESS_REQUESTS, user.uid), {
+      email: user.email.trim().toLowerCase(),
+      name: user.name.trim() || user.email.split("@")[0],
+      status: "pending",
+      createdAt: serverTimestamp(),
+    }),
+    "Sending your access request"
+  );
+}
+
+export async function cancelAccessRequest(uid: string): Promise<void> {
+  await withFirebaseTimeout(deleteDoc(doc(db, ACCESS_REQUESTS, uid)), "Cancelling the request");
+}
+
+export async function listAccessRequests(): Promise<AccessRequest[]> {
+  const snap = await withFirebaseTimeout(getDocs(collection(db, ACCESS_REQUESTS)), "Loading access requests");
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() } as AccessRequest));
+}
+
+/** Approve (also grants editor access, atomically) or deny a request. Editors only. */
+export async function resolveAccessRequest(
+  request: AccessRequest,
+  approve: boolean,
+  by: { uid: string; email: string }
+): Promise<void> {
+  const batch = writeBatch(db);
+  batch.update(doc(db, ACCESS_REQUESTS, request.id), {
+    status: approve ? "approved" : "denied",
+    decidedBy: by.email,
+    decidedAt: serverTimestamp(),
+  });
+  if (approve) {
+    batch.set(doc(db, ADMINS, request.id), {
+      email: request.email,
+      name: request.name,
+      addedBy: by.email,
+      addedAt: serverTimestamp(),
+    });
+  }
+  await withFirebaseTimeout(batch.commit(), approve ? "Approving access" : "Declining the request");
+}
+
+export async function listEditors(): Promise<EditorRecord[]> {
+  const snap = await withFirebaseTimeout(getDocs(collection(db, ADMINS)), "Loading editors");
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() } as EditorRecord));
+}
+
+/** Removes editor access and clears their request so they could ask again later. */
+export async function removeEditor(uid: string): Promise<void> {
+  const batch = writeBatch(db);
+  batch.delete(doc(db, ADMINS, uid));
+  batch.delete(doc(db, ACCESS_REQUESTS, uid));
+  await withFirebaseTimeout(batch.commit(), "Removing the editor");
+}
+
+
+// ─── Access notification settings ─────────────────────────────────────────────
+
+export type AccessSettings = {
+  /** Addresses that should hear about new access requests. Public by design (like the contact email). */
+  notifyEmails: string[];
+};
+
+export async function getAccessSettings(): Promise<AccessSettings> {
+  const snap = await withFirebaseTimeout(getDoc(doc(db, "siteSettings", "access")), "Loading access settings");
+  const data = snap.exists() ? (snap.data() as Partial<AccessSettings>) : {};
+  return { notifyEmails: Array.isArray(data.notifyEmails) ? data.notifyEmails.filter((e) => typeof e === "string") : [] };
+}
+
+export async function saveAccessSettings(settings: AccessSettings): Promise<void> {
+  await withFirebaseTimeout(
+    setDoc(doc(db, "siteSettings", "access"), { notifyEmails: settings.notifyEmails, updatedAt: serverTimestamp() }),
+    "Saving access settings"
+  );
 }

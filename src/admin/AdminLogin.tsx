@@ -1,48 +1,46 @@
 import { useState, type FormEvent } from "react";
-import { Navigate, useLocation } from "react-router-dom";
+import { Link, Navigate, useLocation } from "react-router-dom";
+import { friendlyAuthError } from "../lib/auth-errors";
 import { useAuth } from "../lib/auth-context";
 import "./admin.css";
 
-function friendlyAuthError(error: unknown): string {
-  const code = typeof error === "object" && error && "code" in error ? String((error as { code: string }).code) : "";
-  switch (code) {
-    case "auth/invalid-credential":
-    case "auth/wrong-password":
-    case "auth/user-not-found":
-    case "auth/invalid-email":
-      return "That email and password do not match an account.";
-    case "auth/too-many-requests":
-      return "Too many attempts. Wait a moment and try again, or reset your password.";
-    case "auth/popup-closed-by-user":
-    case "auth/cancelled-popup-request":
-      return "The Google sign-in window was closed before finishing.";
-    case "auth/operation-not-allowed":
-      return "This sign-in method is not enabled in the Firebase console yet.";
-    case "auth/network-request-failed":
-      return "Network error. Check your connection and try again.";
-    default:
-      return "Sign-in failed. Please try again.";
-  }
-}
+type Mode = "signin" | "signup";
+type Notice = { kind: "error" | "info"; text: string; code?: string };
+
+const GoogleG = () => (
+  <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+    <path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.9 6.1C12.4 13.6 17.7 9.5 24 9.5z" />
+    <path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.5 5.8c4.4-4.1 7.1-10.1 7.1-17.5z" />
+    <path fill="#FBBC05" d="M10.5 28.7a14.5 14.5 0 0 1 0-9.4l-7.9-6.1a24 24 0 0 0 0 21.6l7.9-6.1z" />
+    <path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.5-5.8c-2.1 1.4-4.9 2.3-8.4 2.3-6.3 0-11.6-4.1-13.5-9.8l-7.9 6.1C6.5 42.6 14.6 48 24 48z" />
+  </svg>
+);
 
 export default function AdminLogin() {
-  const { user, loading, signInWithEmail, signInWithGoogle, resetPassword } = useAuth();
+  const auth = useAuth();
+  const { user, loading, signInWithEmail, signUpWithEmail, signInWithGoogle, resetPassword, redirectError } = auth;
   const location = useLocation();
   const from = (location.state as { from?: string } | null)?.from ?? "/admin";
+
+  const [mode, setMode] = useState<Mode>("signin");
+  const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPw, setShowPw] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ kind: "error" | "info"; text: string } | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
 
   if (!loading && user) return <Navigate to={from} replace />;
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
-    setMessage(null);
+    setNotice(null);
     try {
       await action();
     } catch (error) {
-      setMessage({ kind: "error", text: friendlyAuthError(error) });
+      console.error("Auth error", error);
+      const { message, code } = friendlyAuthError(error);
+      setNotice({ kind: "error", text: message, code });
     } finally {
       setBusy(false);
     }
@@ -50,54 +48,93 @@ export default function AdminLogin() {
 
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
-    void run(() => signInWithEmail(email, password));
+    if (mode === "signup") {
+      if (password.length < 8) return setNotice({ kind: "error", text: "Use a password with at least 8 characters." });
+      void run(() => signUpWithEmail(name, email, password));
+    } else {
+      void run(() => signInWithEmail(email, password));
+    }
   };
 
   const onReset = () => {
-    if (!email.trim()) {
-      setMessage({ kind: "error", text: "Enter your email above first, then choose “Forgot password”." });
-      return;
-    }
+    if (!email.trim()) return setNotice({ kind: "error", text: "Type your email in the box above first, then press “Forgot password?”." });
     void run(async () => {
       await resetPassword(email);
-      setMessage({ kind: "info", text: "If that account exists, a reset email is on its way." });
+      setNotice({ kind: "info", text: "If an account exists for that email, a reset link is on its way." });
     });
   };
 
-  return (
-    <div className="admin-root admin-center">
-      <div className="admin-card admin-login">
-        <img src="/brand/bits-blue.png" alt="BITS logo" className="admin-login-logo" />
-        <h1>BITS Content Studio</h1>
-        <p className="admin-hint">Sign in with an authorized BITS editor account.</p>
+  const shown = notice ?? (redirectError ? { kind: "error" as const, text: redirectError } : null);
 
-        <form onSubmit={onSubmit} className="admin-form">
-          <label>
-            Email
-            <input type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />
-          </label>
-          <label>
-            Password
-            <input type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
-          </label>
-          {message && (
-            <p className={message.kind === "error" ? "admin-msg admin-msg--error" : "admin-msg admin-msg--info"} role="alert">
-              {message.text}
-            </p>
+  return (
+    <div className="admin-root al">
+      <div className="al-card">
+        <div className="al-head">
+          <img className="al-logo" src="/brand/bits-blue.png" alt="BITS" width={68} height={68} />
+          <h1 className="al-title">BITS Content Studio</h1>
+          <p className="al-sub">{mode === "signin" ? "Sign in to write and publish for BITS." : "Create an account, then ask an editor to approve it."}</p>
+        </div>
+
+        <div className="al-tabs" role="tablist" aria-label="Sign in or request access">
+          <button type="button" role="tab" className="al-tab" aria-selected={mode === "signin"} onClick={() => { setMode("signin"); setNotice(null); }}>Sign in</button>
+          <button type="button" role="tab" className="al-tab" aria-selected={mode === "signup"} onClick={() => { setMode("signup"); setNotice(null); }}>Request access</button>
+        </div>
+
+        <form className="al-form" onSubmit={onSubmit} noValidate={false}>
+          {mode === "signup" && (
+            <div className="admin-field">
+              <label htmlFor="al-name">Full name</label>
+              <input id="al-name" className="admin-input" autoComplete="name" required value={name} onChange={(e) => setName(e.target.value)} />
+            </div>
           )}
-          <button type="submit" className="primary-button" disabled={busy}>
-            {busy ? "Signing in…" : "Sign in"}
+          <div className="admin-field">
+            <label htmlFor="al-email">Email</label>
+            <input id="al-email" className="admin-input" type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
+          </div>
+          <div className="admin-field">
+            <label htmlFor="al-pw">Password</label>
+            <div className="admin-input-wrap">
+              <input
+                id="al-pw"
+                className="admin-input"
+                type={showPw ? "text" : "password"}
+                autoComplete={mode === "signin" ? "current-password" : "new-password"}
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+              <button type="button" className="admin-input-toggle" onClick={() => setShowPw((v) => !v)} aria-pressed={showPw}>
+                {showPw ? "Hide" : "Show"}
+              </button>
+            </div>
+          </div>
+
+          {shown && (
+            <div className={`admin-msg admin-msg--${shown.kind}`} role="alert">
+              {shown.text}
+              {shown.code && <details><summary>Technical details</summary>Error code: <code>{shown.code}</code></details>}
+            </div>
+          )}
+
+          <button type="submit" className="admin-btn admin-btn--primary admin-btn--block" disabled={busy}>
+            {busy ? "Please wait…" : mode === "signin" ? "Sign in" : "Create account"}
           </button>
         </form>
 
-        <div className="admin-divider"><span>or</span></div>
-        <button type="button" className="secondary-button" disabled={busy} onClick={() => void run(signInWithGoogle)}>
-          Continue with Google
+        <div className="al-divider"><span>or</span></div>
+
+        <button type="button" className="admin-btn admin-btn--secondary admin-btn--block al-google" disabled={busy} onClick={() => void run(signInWithGoogle)}>
+          <GoogleG /> Continue with Google
         </button>
-        <button type="button" className="admin-text-button" disabled={busy} onClick={onReset}>
-          Forgot password
-        </button>
-        <a className="admin-text-button" href="/">← Back to the website</a>
+
+        <div className="al-foot">
+          {mode === "signin" ? (
+            <button type="button" className="admin-link" disabled={busy} onClick={onReset}>Forgot password?</button>
+          ) : (
+            <span className="admin-hint">Google accounts skip email verification.</span>
+          )}
+          <Link className="admin-link" to="/">← Back to the website</Link>
+        </div>
       </div>
     </div>
   );
